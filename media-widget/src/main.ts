@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
+import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { openMenu, isMenuOpen, isMenuOpenFor, refreshOpenMenu, type MenuOption } from "./menu";
 import defaultArtwork from "./assets/default.png";
 
@@ -64,6 +65,50 @@ function setStatusTime(text: string): void {
   if (statusTimeEl && statusTimeEl.textContent !== text) {
     statusTimeEl.textContent = text;
   }
+}
+
+// --- Inicio con Windows -------------------------------------------------------
+// El registro de Windows es la única fuente del estado: no se guarda ninguna copia.
+let autostartEnabled: boolean | null = null; // null: no se pudo leer
+let autostartBusy = false;
+
+async function refreshAutostart(): Promise<void> {
+  try {
+    autostartEnabled = await isEnabled();
+  } catch (err) {
+    console.error("[TS] Error leyendo el inicio con Windows:", err);
+    autostartEnabled = null;
+  }
+  refreshOpenMenu();
+}
+
+async function toggleAutostart(): Promise<void> {
+  if (autostartBusy || autostartEnabled === null) return;
+  autostartBusy = true;
+  try {
+    if (autostartEnabled) await disable();
+    else await enable();
+  } catch (err) {
+    console.error("[TS] Error cambiando el inicio con Windows:", err);
+  } finally {
+    autostartBusy = false;
+    await refreshAutostart(); // siempre se muestra lo que quedó en Windows
+  }
+}
+
+function optionsMenuOptions(): MenuOption[] {
+  // En dev el plugin no se consulta: registraría target\debug\media-widget.exe,
+  // que al arrancar Windows abre una ventana sin contenido.
+  if (import.meta.env.DEV) {
+    return [{ label: "Start with Windows (not in dev mode)", disabled: true }];
+  }
+  return [{
+    label: "Start with Windows",
+    toggle: true,
+    checked: autostartEnabled === true,
+    disabled: autostartEnabled === null || autostartBusy,
+    action: () => { void toggleAutostart(); },
+  }];
 }
 
 // --- Selector de reproductor -------------------------------------------------
@@ -466,6 +511,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (playerAnchor) {
     menuSpecs.push({ anchor: playerAnchor, accel: "p", options: playerMenuOptions });
   }
+  const optionsAnchor = document.getElementById("menu-options");
+  if (optionsAnchor) {
+    menuSpecs.push({ anchor: optionsAnchor, accel: "o", options: optionsMenuOptions });
+  }
   if (helpAnchor) {
     menuSpecs.push({
       anchor: helpAnchor,
@@ -490,7 +539,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   prevPlayerBtn?.addEventListener("click", () => stepPlayer(-1));
   nextPlayerBtn?.addEventListener("click", () => stepPlayer(1));
 
-  // Alt+F, Alt+P y Alt+H, como indican las letras subrayadas.
+  // Alt+F, Alt+P, Alt+O y Alt+H, como indican las letras subrayadas.
   document.addEventListener("keydown", (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const spec = menuSpecs.find((m) => m.accel === e.key.toLowerCase());
@@ -499,6 +548,15 @@ window.addEventListener("DOMContentLoaded", async () => {
       openMenu(spec.anchor, spec.options);
     }
   });
+
+  // Fuera de dev, el estado se lee al cargar y cada vez que la ventana recupera el
+  // foco, para reflejar cambios hechos desde el Administrador de tareas.
+  if (!import.meta.env.DEV) {
+    void refreshAutostart();
+    window.addEventListener("focus", () => {
+      void refreshAutostart();
+    });
+  }
 
   renderPlayerChrome();
 

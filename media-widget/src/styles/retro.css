@@ -132,6 +132,10 @@ html, body {
   content: ""; position: absolute; left: 8px; top: 50%; width: 5px; height: 5px;
   margin-top: -2px; border-radius: 50%; background: currentColor;
 }
+.menu-row.is-toggle.is-checked::before {
+  left: 7px; top: 4px; width: 4px; height: 7px; margin: 0; border-radius: 0;
+  background: none; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
 .menu-sep { height: 2px; margin: 3px 1px; border-top: 1px solid var(--win-shadow); border-bottom: 1px solid var(--win-hilight); }
 .player-btn {
   font: inherit; height: 20px; min-width: 0; max-width: 200px; padding: 1px 6px;

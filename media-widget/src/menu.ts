@@ -8,6 +8,8 @@ export interface MenuOption {
   checked?: boolean;
   disabled?: boolean;
   separator?: boolean;
+  // Casilla de opción: se marca con ✓ en lugar del punto de la lista de reproductores.
+  toggle?: boolean;
 }
 
 let popup: HTMLDivElement | null = null;
@@ -109,8 +111,14 @@ function renderRows(): void {
     row.type = "button";
     row.className = "menu-row";
     if (option.checked) row.classList.add("is-checked");
+    if (option.toggle) {
+      row.classList.add("is-toggle");
+      row.setAttribute("role", "menuitemcheckbox");
+      row.setAttribute("aria-checked", option.checked ? "true" : "false");
+    } else {
+      row.setAttribute("role", "menuitem");
+    }
     if (option.disabled) row.disabled = true;
-    row.setAttribute("role", "menuitem");
     row.textContent = option.label ?? "";
     row.addEventListener("click", () => {
       if (option.disabled) return;

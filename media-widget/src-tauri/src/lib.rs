@@ -110,9 +110,6 @@ pub fn run() {
         .setup(|app| {
             let app_handle = app.handle().clone();
 
-            use tauri_plugin_autostart::ManagerExt;
-            let _ = app.autolaunch().enable();
-
             std::thread::spawn(move || {
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

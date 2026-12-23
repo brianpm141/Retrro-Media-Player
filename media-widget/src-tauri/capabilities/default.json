@@ -11,6 +11,9 @@
     "core:webview:default",
     "core:webview:allow-internal-toggle-devtools",
     "core:app:allow-version",
-    "core:event:default" 
+    "core:event:default",
+    "autostart:allow-is-enabled",
+    "autostart:allow-enable",
+    "autostart:allow-disable"
   ]
 }
