@@ -14,6 +14,14 @@ let popup: HTMLDivElement | null = null;
 let anchor: HTMLElement | null = null;
 let builder: (() => MenuOption[]) | null = null;
 
+// Clave de las filas dibujadas: mientras no cambie, refreshOpenMenu() no toca el
+// DOM. Reconstruir en cada media-update hacía perder clics (si caía entre pulsar y
+// soltar) y devolvía el foco a BODY (Enter y el resaltado dejaban de funcionar).
+let renderedKey = "";
+
+const optionsKey = (options: MenuOption[]): string =>
+  JSON.stringify(options.map((o) => [o.label, !!o.checked, !!o.disabled, !!o.separator]));
+
 function rows(): HTMLButtonElement[] {
   if (!popup) return [];
   return Array.from(popup.querySelectorAll<HTMLButtonElement>(".menu-row:not(:disabled)"));
@@ -68,18 +76,29 @@ export function openMenu(target: HTMLElement, options: MenuOption[] | (() => Men
 }
 
 // Reconstruye las filas del panel abierto sin cerrarlo (p. ej. la lista de
-// reproductores cambia mientras el menú está visible).
+// reproductores cambia mientras el menú está visible), pero solo si las opciones
+// cambiaron de verdad; conserva el foco de la fila activa y el desplazamiento.
 export function refreshOpenMenu(): void {
   if (!popup || !builder) return;
+  if (optionsKey(builder()) === renderedKey) return;
+  const focused = popup.contains(document.activeElement) ? document.activeElement?.textContent : null;
+  const scroll = popup.scrollTop;
   renderRows();
+  popup.scrollTop = scroll;
+  if (focused !== null) {
+    const list = rows();
+    (list.find((r) => r.textContent === focused) ?? list[0])?.focus();
+  }
   const host = document.querySelector<HTMLElement>(".wmp-window");
   if (host) position(host);
 }
 
 function renderRows(): void {
   if (!popup || !builder) return;
+  const options = builder();
+  renderedKey = optionsKey(options);
   popup.textContent = "";
-  for (const option of builder()) {
+  for (const option of options) {
     if (option.separator) {
       const sep = document.createElement("div");
       sep.className = "menu-sep";
@@ -99,6 +118,9 @@ function renderRows(): void {
       closeMenu();
       action?.();
     });
+    // Una sola fila resaltada a la vez: el puntero mueve el foco (y con él el
+    // resaltado de :focus) en lugar de sumar un segundo resaltado por hover.
+    row.addEventListener("mouseenter", () => row.focus());
     popup.appendChild(row);
   }
 }
