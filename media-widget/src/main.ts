@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import defaultArtwork from "./assets/default.png";
 
 let lastTrackKey: string | null = null;
 let lastArtwork: string | null = null;
@@ -168,7 +169,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     listen("media-update", (event: any) => {
         handleMediaUpdate(event.payload);
     }).catch(err => console.error("[TS] Error al iniciar el listener:", err)); 
-        
+
+    // El HTML apunta a /src/assets/default.png, ruta que no existe en la versión
+    // compilada (Vite agrega hash al nombre). Se fija desde el módulo importado.
+    const artworkImg = document.getElementById("track-image") as HTMLImageElement | null;
+    if (artworkImg) artworkImg.src = defaultArtwork;
+
     requestAnimationFrame(animateSeek);
 
     if (playBtn) {
@@ -334,7 +340,8 @@ async function handleMediaUpdate(state: any) {
 
     if (trackChanged) {
       lastTrackKey = trackKey;
-      await loadArtwork(); // Mantenemos el artwork bajo demanda para no saturar la red local
+      // No se espera a los reintentos: handleMediaUpdate debe seguir pintando.
+      void refreshArtwork(trackKey);
     }
 
     const showEl = document.getElementById("meta-show");
@@ -381,21 +388,48 @@ function animateSeek() {
   requestAnimationFrame(animateSeek);
 }
 
-async function loadArtwork() {
-  try {
-    const artwork: string | null = await invoke("get_artwork_only");
-    const img = document.getElementById("track-image") as HTMLImageElement | null;
-    if (!img) return;
+// A cada canción le corresponden un intento inmediato y reintentos a los
+// 500, 1500 y 3000 ms: Windows a veces entrega la portada con retraso.
+let artworkAttempt = 0;
+
+async function refreshArtwork(trackKey: string) {
+  const attempt = ++artworkAttempt;
+  const img = document.getElementById("track-image") as HTMLImageElement | null;
+  if (!img) return;
+
+  const canceled = () => attempt !== artworkAttempt || trackKey !== lastTrackKey;
+
+  for (const delay of [0, 500, 1500, 3000]) {
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (canceled()) return;
+    }
+
+    let artwork: string | null = null;
+    try {
+      artwork = await invoke("get_artwork_only");
+    } catch (e) {
+      console.error("Artwork load error:", e);
+    }
+    // La clave se compara DESPUÉS de cada await: una respuesta tardía no debe
+    // sustituir la portada de la canción nueva.
+    if (canceled()) return;
 
     if (artwork && artwork !== lastArtwork) {
-      img.src = artwork;
+      // Portada nueva para esta canción: se muestra y terminan los reintentos.
       lastArtwork = artwork;
-    } else if (!artwork) {
-      img.src = "/assets/default.png";
-      lastArtwork = null;
+      img.src = artwork;
+      img.classList.remove("is-default");
+      return;
     }
-  } catch (e) {
-    console.error("Artwork load error:", e);
+    if (!artwork) {
+      // Sin portada todavía: imagen por defecto y siguiente intento.
+      lastArtwork = null;
+      img.src = defaultArtwork;
+      img.classList.add("is-default");
+    }
+    // Si coincide con la anterior se deja la visible y se sigue intentando:
+    // puede ser un dato atrasado o el mismo álbum.
   }
 }
 

@@ -139,7 +139,7 @@ html, body {
 
 /* ARTWORK CONTAINER */
 .artwork-container {
-  background: #000; height: 160px; /* Ajustado para dar espacio a los controles */
+  background: #000; width: 100%; aspect-ratio: 1 / 1; flex-shrink: 0;
   border-top: 2px solid var(--win-shadow); border-left: 2px solid var(--win-shadow);
   border-right: 2px solid var(--win-hilight); border-bottom: 2px solid var(--win-hilight);
   position: relative; overflow: hidden; display: flex; justify-content: center; align-items: center;
@@ -150,8 +150,13 @@ html, body {
 .artwork-img { 
     width: 100%; 
     height: 100%; 
-    object-fit: cover;
+    object-fit: contain;
     transition: opacity 0.15s ease-in-out; 
+}
+
+/* La imagen por defecto no es cuadrada (969x727): se recorta para llenar el marco. */
+.artwork-img.is-default { 
+    object-fit: cover;
 }
 
 /* ================================= */
