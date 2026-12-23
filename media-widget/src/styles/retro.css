@@ -257,6 +257,10 @@ html, body {
   border-right: 1px solid var(--win-hilight); border-bottom: 1px solid var(--win-hilight);
 }
 
+/* Sin reproductor abierto: los botones de transporte se atenúan y no responden. */
+.ctrl-btn:disabled, .mini-btn:disabled { pointer-events: none; }
+.ctrl-btn:disabled > div, .mini-btn:disabled > div { opacity: 0.35; }
+
 /* Separadores Verticales (Efecto Grabado) */
 .divider-v {
   width: 2px; height: 20px; margin: 0 1px;

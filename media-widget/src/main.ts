@@ -3,6 +3,78 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import defaultArtwork from "./assets/default.png";
 
+// Espejo en TypeScript de las estructuras que envía src-tauri/src/core/media.rs.
+interface PlayerInfo {
+  id: string;
+  name: string;
+}
+
+interface MediaMetadata {
+  title: string;
+  artist: string;
+  album: string | null;
+  artwork_url: string | null;
+  duration_ms: number | null;
+  position_ms: number | null;
+}
+
+interface MediaSession {
+  source_app: string;
+  state: string;
+  metadata: MediaMetadata | null;
+}
+
+interface MediaUpdate {
+  session: MediaSession | null;
+  players: PlayerInfo[];
+  selected: PlayerInfo | null;
+}
+
+// Los siete botones de transporte se desactivan cuando no hay reproductor.
+// El de silencio queda fuera a propósito: el volumen del sistema siempre manda.
+const TRANSPORT_ARIA_LABELS = [
+  "Play",
+  "Pause",
+  "Stop",
+  "Skip Back",
+  "Rewind",
+  "Fast Forward",
+  "Skip Fwd",
+];
+
+function setTransportDisabled(disabled: boolean) {
+  for (const label of TRANSPORT_ARIA_LABELS) {
+    const btn = document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null;
+    if (btn) btn.disabled = disabled;
+  }
+}
+
+// Estado sin reproductor abierto: se aplica al arrancar y cuando Rust informa
+// session null (por ejemplo, al cerrar Spotify).
+function showNoPlayback() {
+  isPlaying = false;
+  durationMs = 0;
+  playbackOffset = 0;
+  lastTrackKey = null;
+  artworkAttempt++; // cancela las lecturas de portada en curso
+
+  const img = document.getElementById("track-image") as HTMLImageElement | null;
+  if (img) {
+    img.src = defaultArtwork;
+    img.classList.add("is-default");
+  }
+
+  const showEl = document.getElementById("meta-show");
+  const authorEl = document.getElementById("meta-author");
+  const albumEl = document.getElementById("meta-album");
+  if (showEl) showEl.textContent = "No playback";
+  if (authorEl) authorEl.textContent = "";
+  if (albumEl) albumEl.textContent = "";
+
+  // Volumen y silencio no se tocan: hablan con el sistema, no con el reproductor.
+  setTransportDisabled(true);
+}
+
 let lastTrackKey: string | null = null;
 let isPlaying = false;
 let durationMs = 0;
@@ -176,7 +248,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     await win.close();
   });
 
-    listen("media-update", (event: any) => {
+    listen<MediaUpdate>("media-update", (event) => {
         handleMediaUpdate(event.payload.session);
     }).catch(err => console.error("[TS] Error al iniciar el listener:", err)); 
 
@@ -314,11 +386,18 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 });
 
-async function handleMediaUpdate(state: any) {
+async function handleMediaUpdate(state: MediaSession | null) {
   if (isCommandPending) return;
 
   try {
-    if (!state || !state.metadata) return;
+    if (!state || !state.metadata) {
+      showNoPlayback();
+      return;
+    }
+
+    // Puede volver la misma canción de antes (se reabrió el reproductor): los
+    // botones se activan y los campos se repintan en cada sesión válida.
+    setTransportDisabled(false);
 
     const metadata = state.metadata;
     const wasPlaying = isPlaying;
@@ -329,7 +408,9 @@ async function handleMediaUpdate(state: any) {
     // así que se relee en cada actualización, no solo al cambiar la canción.
     durationMs = metadata.duration_ms || 0;
 
-    const trackKey = `${metadata.title ?? ""}|${metadata.artist ?? ""}|${metadata.album ?? ""}`;
+    // source_app forma parte de la clave: cambiar de reproductor renueva la
+    // portada aunque sea la misma canción.
+    const trackKey = `${state.source_app}|${metadata.title ?? ""}|${metadata.artist ?? ""}|${metadata.album ?? ""}`;
     const trackChanged = trackKey !== lastTrackKey;
 
     let expectedPosition = playbackOffset;
