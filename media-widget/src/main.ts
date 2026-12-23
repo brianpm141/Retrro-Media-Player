@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-let lastTitle: string | null = null;
+let lastTrackKey: string | null = null;
 let lastArtwork: string | null = null;
 let isPlaying = false;
 let durationMs = 0;
@@ -147,8 +147,10 @@ window.addEventListener("DOMContentLoaded", async () => {
                 e.preventDefault(); 
                 if (isCommandPending) return;
                 isCommandPending = true;
-                isPlaying = true; 
-                playbackStartTime = Date.now(); 
+                if (!isPlaying) {
+                    isPlaying = true; 
+                    playbackStartTime = Date.now(); 
+                }
 
                 invoke('play_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
                 
@@ -161,8 +163,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             e.preventDefault();
             if (isCommandPending) return;
             isCommandPending = true;
-            isPlaying = false;
-            playbackOffset += (Date.now() - playbackStartTime); 
+            if (isPlaying) {
+                isPlaying = false;
+                playbackOffset += (Date.now() - playbackStartTime);
+            }
 
             invoke('pause_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
             setTimeout(() => { isCommandPending = false; }, 500); 
@@ -175,8 +179,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             e.preventDefault();
             if (isCommandPending) return;
             isCommandPending = true;
-            isPlaying = false;
-            playbackOffset += (Date.now() - playbackStartTime);
+            if (isPlaying) {
+                isPlaying = false;
+                playbackOffset += (Date.now() - playbackStartTime);
+            }
 
             invoke('pause_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
             setTimeout(() => { isCommandPending = false; }, 500); 
@@ -271,9 +277,16 @@ async function handleMediaUpdate(state: any) {
 
     const metadata = state.metadata;
     const wasPlaying = isPlaying;
-    
+
     isPlaying = state.state === "Playing";
-    
+
+    // La duración puede llegar como 0 al cambiar de título y completarse después,
+    // así que se relee en cada actualización, no solo al cambiar la canción.
+    durationMs = metadata.duration_ms || 0;
+
+    const trackKey = `${metadata.title ?? ""}|${metadata.artist ?? ""}|${metadata.album ?? ""}`;
+    const trackChanged = trackKey !== lastTrackKey;
+
     let expectedPosition = playbackOffset;
     if (wasPlaying) {
       expectedPosition += (Date.now() - playbackStartTime);
@@ -282,14 +295,16 @@ async function handleMediaUpdate(state: any) {
     const currentRealPosition = metadata.position_ms || 0;
     const diff = Math.abs(currentRealPosition - expectedPosition);
 
-    if (diff > 1500 || isPlaying !== wasPlaying || metadata.title !== lastTitle) {
+    // El dato de Rust ya es la posición estimada al instante actual, así que una
+    // diferencia pequeña es ruido: solo se resincroniza al cambiar de canción, de
+    // estado de reproducción o cuando la desviación supera los 500 ms.
+    if (diff > 500 || isPlaying !== wasPlaying || trackChanged) {
       playbackOffset = currentRealPosition;
       playbackStartTime = Date.now();
     }
 
-    if (metadata.title && metadata.title !== lastTitle) {
-      lastTitle = metadata.title;
-      durationMs = metadata.duration_ms || 0;
+    if (trackChanged) {
+      lastTrackKey = trackKey;
       await loadArtwork(); // Mantenemos el artwork bajo demanda para no saturar la red local
     }
 
@@ -313,19 +328,25 @@ function animateSeek() {
   const thumb = document.querySelector(".seek-thumb") as HTMLElement | null;
   const fill = document.querySelector(".seek-fill") as HTMLElement | null;
 
-  if (track && thumb && fill && durationMs > 0) {
-    let currentPosition = playbackOffset;
+  if (track && thumb && fill) {
+    if (durationMs > 0) {
+      let currentPosition = playbackOffset;
 
-    if (isPlaying) {
-      currentPosition += (Date.now() - playbackStartTime);
+      if (isPlaying) {
+        currentPosition += (Date.now() - playbackStartTime);
+      }
+
+      const percent = Math.min(Math.max(currentPosition / durationMs, 0), 1);
+      const maxWidth = track.clientWidth - thumb.clientWidth;
+      const offset = maxWidth * percent;
+
+      thumb.style.left = `${offset}px`;
+      fill.style.width = `${percent * 100}%`;
+    } else {
+      // Sin duración conocida la barra no debe conservar el progreso anterior.
+      thumb.style.left = "0px";
+      fill.style.width = "0%";
     }
-
-    const percent = Math.min(Math.max(currentPosition / durationMs, 0), 1);
-    const maxWidth = track.clientWidth - thumb.clientWidth;
-    const offset = maxWidth * percent;
-
-    thumb.style.left = `${offset}px`;
-    fill.style.width = `${percent * 100}%`;
   }
 
   requestAnimationFrame(animateSeek);
