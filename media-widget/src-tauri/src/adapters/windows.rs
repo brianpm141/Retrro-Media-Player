@@ -15,7 +15,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
 use super::MediaAdapter;
-use crate::core::media::{MediaMetadata, MediaSession, PlaybackState, VolumeState};
+use crate::core::media::{
+    MediaMetadata, MediaSession, MediaUpdate, PlaybackState, PlayerInfo, VolumeState,
+};
+use std::sync::Mutex;
 
 use windows::{
     core::Result as WinResult,
@@ -63,6 +66,115 @@ fn now_ticks() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| UNIX_EPOCH_TICKS + (d.as_nanos() / 100) as i64)
         .unwrap_or(UNIX_EPOCH_TICKS)
+}
+
+/// Único lugar donde se guarda el reproductor elegido. None = automático.
+static SELECTED_PLAYER: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn selected_player() -> Option<String> {
+    SELECTED_PLAYER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn set_selected_player(id: Option<String>) {
+    *SELECTED_PLAYER.lock().unwrap_or_else(|e| e.into_inner()) = id;
+}
+
+/// `true` solo si la sesión está reproduciendo; un error cuenta como `false`.
+fn is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .map(|status| status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        .unwrap_or(false)
+}
+
+/// Sesión a controlar. Sin elección decide Windows. Con elección se usa solo esa
+/// app: si está cerrada devuelve None en lugar de controlar otra.
+fn session_for(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    selected: Option<&str>,
+) -> Option<GlobalSystemMediaTransportControlsSession> {
+    let Some(id) = selected else {
+        return manager.GetCurrentSession().ok();
+    };
+    let mut first = None;
+    for session in manager.GetSessions().ok()? {
+        let same = session
+            .SourceAppUserModelId()
+            .map(|s| s.to_string() == id)
+            .unwrap_or(false);
+        if !same {
+            continue;
+        }
+        if is_playing(&session) {
+            return Some(session);
+        }
+        first.get_or_insert(session);
+    }
+    first
+}
+
+/// Nombre legible de un AppUserModelId para mostrar en la interfaz.
+fn player_name(id: &str) -> String {
+    let base = id.rsplit(['\\', '/']).next().unwrap_or(id);
+    let base = base.split('!').next().unwrap_or(base);
+    let lower = base.to_lowercase();
+    for (needle, name) in [
+        ("spotify", "Spotify"),
+        ("msedge", "Edge"),
+        ("microsoftedge", "Edge"),
+        ("chrome", "Chrome"),
+        ("firefox", "Firefox"),
+        ("308046b0af4a39cb", "Firefox"),
+        ("brave", "Brave"),
+        ("opera", "Opera"),
+        ("vlc", "VLC"),
+        ("zunemusic", "Media Player"),
+        ("zunevideo", "Movies & TV"),
+    ] {
+        if lower.contains(needle) {
+            return name.to_string();
+        }
+    }
+    let base = base.split('_').next().unwrap_or(base);
+    let base = if base.to_lowercase().ends_with(".exe") {
+        &base[..base.len() - 4]
+    } else {
+        base
+    };
+    let name = base.rsplit('.').next().unwrap_or(base).trim();
+    if name.is_empty() {
+        "Unknown player".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Reproductores con sesión abierta, sin ids repetidos y ordenados por nombre y
+/// luego por id, para que la lista no salte entre eventos.
+fn list_players(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+) -> Vec<PlayerInfo> {
+    let mut players: Vec<PlayerInfo> = Vec::new();
+    let sessions = match manager.GetSessions() {
+        Ok(s) => s,
+        Err(_) => return players,
+    };
+    for session in sessions {
+        let id = match session.SourceAppUserModelId() {
+            Ok(h) => h.to_string(),
+            Err(_) => continue,
+        };
+        if players.iter().any(|p| p.id == id) {
+            continue;
+        }
+        players.push(PlayerInfo {
+            id: id.clone(),
+            name: player_name(&id),
+        });
+    }
+    players.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    players
 }
 
 pub struct WindowsAdapter;
@@ -118,15 +230,11 @@ impl WindowsAdapter {
     }
 }
 
-impl MediaAdapter for WindowsAdapter {
-    fn get_current_session(&self) -> Result<Option<MediaSession>, String> {
-        let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
-
-        let session = match manager.GetCurrentSession() {
-            Ok(s) => s,
-            Err(_) => return Ok(None),
-        };
-
+impl WindowsAdapter {
+    /// Convierte una sesión GSMTC en la estructura que consume la interfaz.
+    fn session_to_media(
+        session: &GlobalSystemMediaTransportControlsSession,
+    ) -> Result<MediaSession, String> {
         let source_app = session
             .SourceAppUserModelId()
             .map_err(|e| format!("App id error: {:?}", e))?
@@ -189,11 +297,52 @@ impl MediaAdapter for WindowsAdapter {
             position_ms: Some((position - start).max(0) as u64 / 10_000),
         };
 
-        Ok(Some(MediaSession {
+        Ok(MediaSession {
             source_app,
             state,
             metadata: Some(metadata),
-        }))
+        })
+    }
+
+    /// Todo lo que la interfaz necesita de un ciclo: sesión controlada, lista de
+    /// reproductores abiertos y elección actual. La elección se lee una sola vez.
+    pub fn read_media(&self) -> Result<MediaUpdate, String> {
+        let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
+
+        let selected = selected_player();
+        let players = list_players(&manager);
+        let selected_info = selected.as_ref().map(|id| PlayerInfo {
+            id: id.clone(),
+            name: player_name(id),
+        });
+        let session = session_for(&manager, selected.as_deref())
+            .as_ref()
+            .and_then(|s| Self::session_to_media(s).ok());
+
+        Ok(MediaUpdate {
+            session,
+            players,
+            selected: selected_info,
+        })
+    }
+
+    /// Actualización para cuando el gestor no se puede leer: jugadores vacíos y
+    /// la elección actual.
+    pub fn update_for_error() -> MediaUpdate {
+        MediaUpdate {
+            session: None,
+            players: Vec::new(),
+            selected: selected_player().map(|id| PlayerInfo {
+                name: player_name(&id),
+                id,
+            }),
+        }
+    }
+}
+
+impl MediaAdapter for WindowsAdapter {
+    fn get_current_session(&self) -> Result<Option<MediaSession>, String> {
+        Ok(self.read_media()?.session)
     }
 }
 
@@ -201,9 +350,9 @@ impl WindowsAdapter {
     pub fn get_artwork(&self) -> Result<Option<String>, String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
 
-        let session = match manager.GetCurrentSession() {
-            Ok(s) => s,
-            Err(_) => return Ok(None),
+        let session = match session_for(&manager, selected_player().as_deref()) {
+            Some(s) => s,
+            None => return Ok(None),
         };
 
         let props = session
@@ -252,7 +401,7 @@ impl WindowsAdapter {
 impl WindowsAdapter {
     pub fn play(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
-        if let Ok(session) = manager.GetCurrentSession() {
+        if let Some(session) = session_for(&manager, selected_player().as_deref()) {
             let _ = session
                 .TryPlayAsync()
                 .map_err(|e| format!("TryPlayAsync error: {:?}", e))?
@@ -263,7 +412,7 @@ impl WindowsAdapter {
 
     pub fn pause(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
-        if let Ok(session) = manager.GetCurrentSession() {
+        if let Some(session) = session_for(&manager, selected_player().as_deref()) {
             let _ = session
                 .TryPauseAsync()
                 .map_err(|e| format!("TryPauseAsync error: {:?}", e))?
@@ -274,7 +423,7 @@ impl WindowsAdapter {
 
     pub fn previous(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
-        if let Ok(session) = manager.GetCurrentSession() {
+        if let Some(session) = session_for(&manager, selected_player().as_deref()) {
             let _ = session
                 .TrySkipPreviousAsync()
                 .map_err(|e| format!("TrySkipPrevious error: {:?}", e))?
@@ -285,7 +434,7 @@ impl WindowsAdapter {
 
     pub fn next(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
-        if let Ok(session) = manager.GetCurrentSession() {
+        if let Some(session) = session_for(&manager, selected_player().as_deref()) {
             let _ = session
                 .TrySkipNextAsync()
                 .map_err(|e| format!("TrySkipNext error: {:?}", e))?
@@ -297,9 +446,9 @@ impl WindowsAdapter {
     pub fn seek_to(&self, position_ms: u64) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
 
-        let session = match manager.GetCurrentSession() {
-            Ok(s) => s,
-            Err(_) => return Ok(()),
+        let session = match session_for(&manager, selected_player().as_deref()) {
+            Some(s) => s,
+            None => return Ok(()),
         };
 
         let timeline = match session.GetTimelineProperties() {
@@ -346,9 +495,9 @@ impl WindowsAdapter {
     pub fn rewind(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
 
-        let session = match manager.GetCurrentSession() {
-            Ok(s) => s,
-            Err(_) => return Ok(()),
+        let session = match session_for(&manager, selected_player().as_deref()) {
+            Some(s) => s,
+            None => return Ok(()),
         };
 
         let (start, _end, position) = match Self::read_timeline(&session) {
@@ -370,9 +519,9 @@ impl WindowsAdapter {
     pub fn fast_forward(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
 
-        let session = match manager.GetCurrentSession() {
-            Ok(s) => s,
-            Err(_) => return Ok(()),
+        let session = match session_for(&manager, selected_player().as_deref()) {
+            Some(s) => s,
+            None => return Ok(()),
         };
 
         let (_start, end, position) = match Self::read_timeline(&session) {
@@ -530,5 +679,23 @@ mod tests {
         let b = base();
         let p = estimate_position(10 * TICKS_PER_SEC, 10 * TICKS_PER_SEC, 0, 0, b, true, 1.0);
         assert_eq!(p, 10 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn nombres_de_reproductor_legibles() {
+        assert_eq!(player_name("Spotify.exe"), "Spotify");
+        assert_eq!(
+            player_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
+            "Spotify"
+        );
+        assert_eq!(player_name("MSEdge"), "Edge");
+        assert_eq!(player_name("308046B0AF4A39CB"), "Firefox");
+        assert_eq!(
+            player_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+            "Media Player"
+        );
+        assert_eq!(player_name("C:\\Apps\\foobar2000.exe"), "foobar2000");
+        assert_eq!(player_name("Vendor.CoolApp_abc123!App"), "CoolApp");
+        assert_eq!(player_name(""), "Unknown player");
     }
 }

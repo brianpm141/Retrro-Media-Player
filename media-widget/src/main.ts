@@ -177,7 +177,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
 
     listen("media-update", (event: any) => {
-        handleMediaUpdate(event.payload);
+        handleMediaUpdate(event.payload.session);
     }).catch(err => console.error("[TS] Error al iniciar el listener:", err)); 
 
     // El HTML apunta a /src/assets/default.png, ruta que no existe en la versión

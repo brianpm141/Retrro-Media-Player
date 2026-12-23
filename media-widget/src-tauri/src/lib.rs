@@ -1,7 +1,7 @@
 mod adapters;
 mod core;
 
-use adapters::windows::WindowsAdapter;
+use adapters::windows::{set_selected_player, WindowsAdapter};
 use adapters::MediaAdapter;
 use core::media::{MediaSession, VolumeState};
 use tauri::Emitter;
@@ -87,6 +87,12 @@ async fn set_mute(muted: bool) -> Result<(), String> {
     adapter.set_mute(muted)
 }
 
+/// Elige el reproductor a controlar; None vuelve a comportamiento automático.
+#[tauri::command]
+async fn set_player(id: Option<String>) {
+    set_selected_player(id);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -108,9 +114,32 @@ pub fn run() {
 
                 let adapter = WindowsAdapter;
 
+                // Una lectura vacía puede ser la transición entre canciones: se
+                // tolera una y se emite `session: None` desde la segunda consecutiva.
+                let mut misses: u32 = 0;
+
                 loop {
-                    if let Ok(Some(session)) = adapter.get_current_session() {
-                        let _ = app_handle.emit("media-update", &session);
+                    let update = match adapter.read_media() {
+                        Ok(update) => {
+                            if update.session.is_some() {
+                                misses = 0;
+                                Some(update)
+                            } else {
+                                misses += 1;
+                                if misses >= 2 { Some(update) } else { None }
+                            }
+                        }
+                        Err(_) => {
+                            misses += 1;
+                            if misses >= 2 {
+                                Some(WindowsAdapter::update_for_error())
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(update) = update {
+                        let _ = app_handle.emit("media-update", &update);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(500));
                 }
@@ -161,7 +190,8 @@ pub fn run() {
             next_media,
             set_volume,
             get_volume_state,
-            set_mute
+            set_mute,
+            set_player
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
