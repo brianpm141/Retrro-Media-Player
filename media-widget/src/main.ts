@@ -346,6 +346,7 @@ async function handleMediaUpdate(state: any) {
 
     const showEl = document.getElementById("meta-show");
     const authorEl = document.getElementById("meta-author");
+    const albumEl = document.getElementById("meta-album");
 
     if (showEl && showEl.textContent !== metadata.title) {
       showEl.textContent = metadata.title || "";
@@ -353,6 +354,11 @@ async function handleMediaUpdate(state: any) {
 
     if (authorEl && authorEl.textContent !== metadata.artist) {
       authorEl.textContent = metadata.artist || "";
+    }
+
+    // Rust ya envía el álbum; si la canción nueva no lo informa, se vacía.
+    if (albumEl && albumEl.textContent !== (metadata.album || "")) {
+      albumEl.textContent = metadata.album || "";
     }
   } catch (err) {
     console.error("Update error:", err);

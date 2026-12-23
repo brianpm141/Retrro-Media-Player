@@ -238,13 +238,13 @@ html, body {
 
 /* 2. Controls Row */
 .controls-row {
-  display: flex; align-items: center; justify-content: flex-start; gap: 4px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 2px;
 }
 
 /* Grupos y Botones */
 .btn-group { display: flex; gap: 0; }
 .ctrl-btn {
-  width: 24px; height: 24px; background: var(--win-bg); border: 1px solid transparent;
+  width: 21px; height: 24px; padding: 0; background: var(--win-bg); border: 1px solid transparent;
   display: flex; justify-content: center; align-items: center;
 }
 /* Efecto hover/active clásico */
@@ -259,7 +259,7 @@ html, body {
 
 /* Separadores Verticales (Efecto Grabado) */
 .divider-v {
-  width: 2px; height: 20px; margin: 0 4px;
+  width: 2px; height: 20px; margin: 0 1px;
   border-left: 1px solid var(--win-shadow); border-right: 1px solid var(--win-hilight);
 }
 
@@ -333,6 +333,20 @@ html, body {
     z-index: 9999 !important; /* Lo mandamos al frente de la pantalla para evitar solapamientos */
 }
 
+/* Estilos que estaban en línea en index.html; aquí se ajustan los anchos para
+   que el volumen entre en los 300 px de la ventana. */
+.volume-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+#vol-label {
+    font-family: 'Pixel', sans-serif;
+    font-size: 10px;
+    min-width: 28px;
+    text-align: right;
+}
 #mute-btn:hover {
     filter: brightness(1.2);
 }
@@ -380,11 +394,11 @@ html, body {
 
 .metadata-content {
   flex: 1; padding: 4px 6px; color: #FFF; font-family: 'Courier New', monospace; font-size: 10px;
-  display: flex; flex-direction: column;
+  display: flex; flex-direction: column; min-width: 0;
 }
 .meta-row { display: flex; align-items: center; margin-bottom: 2px; white-space: nowrap; }
-.meta-label { color: #CCC; margin-right: 6px; min-width: 45px; }
-.meta-val { color: #FFF; font-weight: bold; }
+.meta-label { color: #CCC; margin-right: 6px; min-width: 45px; flex-shrink: 0; }
+.meta-val { color: #FFF; font-weight: bold; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .meta-divider { height: 1px; background: #404040; margin: 2px 0; width: 100%; }
 .meta-empty { flex-grow: 1; }
