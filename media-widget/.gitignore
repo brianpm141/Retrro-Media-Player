@@ -4,9 +4,7 @@
 
 /target/
 **/*.rs.bk
-Cargo.lock
-# ⚠️ Si es app final, puedes versionar Cargo.lock.
-# Para librerías, normalmente se ignora.
+# Cargo.lock se versiona: es una app final y fija las versiones de Tauri.
 
 ############################
 # ===== Tauri =====
