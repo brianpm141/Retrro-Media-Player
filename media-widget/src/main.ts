@@ -4,7 +4,6 @@ import { listen } from "@tauri-apps/api/event";
 import defaultArtwork from "./assets/default.png";
 
 let lastTrackKey: string | null = null;
-let lastArtwork: string | null = null;
 let isPlaying = false;
 let durationMs = 0;
 let playbackStartTime = 0; 
@@ -19,6 +18,7 @@ let isMuted = false;
 let volumeEventsSuppressedUntil = 0;
 let volumeInvokeInFlight = false;
 let pendingVolumeLevel: number | null = null;
+let volumeResyncTimer: number | null = null;
 
 window.addEventListener("DOMContentLoaded", async () => {
   const win = await getCurrentWindow();
@@ -103,6 +103,11 @@ window.addEventListener("DOMContentLoaded", async () => {
         };
 
         volContainer.addEventListener('mousedown', (e) => {
+            // Un arrastre nuevo cancela la relectura pendiente del anterior.
+            if (volumeResyncTimer !== null) {
+                clearTimeout(volumeResyncTimer);
+                volumeResyncTimer = null;
+            }
             isDraggingVolume = true;
             handleVolChange(e);
         });
@@ -116,9 +121,14 @@ window.addEventListener("DOMContentLoaded", async () => {
             isDraggingVolume = false;
             volumeEventsSuppressedUntil = Date.now() + 300;
             // Pasados 300 ms, se pide el estado real por si se ignoró un cambio externo.
-            window.setTimeout(async () => {
+            // Si para entonces hay otro arrastre en curso, la relectura se descarta.
+            volumeResyncTimer = window.setTimeout(async () => {
+                volumeResyncTimer = null;
+                if (isDraggingVolume) return;
                 try {
-                    applyVolumeState(await invoke('get_volume_state') as { level: number; muted: boolean });
+                    const state = await invoke('get_volume_state') as { level: number; muted: boolean };
+                    if (isDraggingVolume) return; // otro arrastre empezó mientras se leía
+                    applyVolumeState(state);
                 } catch (err) {
                     console.error("[TS] Error releyendo volumen:", err);
                 }
@@ -394,8 +404,10 @@ function animateSeek() {
   requestAnimationFrame(animateSeek);
 }
 
-// A cada canción le corresponden un intento inmediato y reintentos a los
-// 500, 1500 y 3000 ms: Windows a veces entrega la portada con retraso.
+// A cada canción le corresponden cuatro lecturas, a 0, 500, 1500 y 3000 ms del
+// cambio: Windows a veces entrega la portada con retraso. No se termina al
+// encontrar la primera: se muestra siempre la última recibida, para que un dato
+// atrasado de la canción anterior no gane cuando se cambia rápido de canción.
 let artworkAttempt = 0;
 
 async function refreshArtwork(trackKey: string) {
@@ -404,10 +416,13 @@ async function refreshArtwork(trackKey: string) {
   if (!img) return;
 
   const canceled = () => attempt !== artworkAttempt || trackKey !== lastTrackKey;
+  const started = Date.now();
+  let gotArtwork = false;
 
-  for (const delay of [0, 500, 1500, 3000]) {
-    if (delay > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
+  for (const target of [0, 500, 1500, 3000]) {
+    const wait = target - (Date.now() - started);
+    if (wait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
       if (canceled()) return;
     }
 
@@ -421,21 +436,16 @@ async function refreshArtwork(trackKey: string) {
     // sustituir la portada de la canción nueva.
     if (canceled()) return;
 
-    if (artwork && artwork !== lastArtwork) {
-      // Portada nueva para esta canción: se muestra y terminan los reintentos.
-      lastArtwork = artwork;
+    if (artwork) {
+      // Última portada recibida hasta ahora: es la que queda visible.
       img.src = artwork;
       img.classList.remove("is-default");
-      return;
-    }
-    if (!artwork) {
-      // Sin portada todavía: imagen por defecto y siguiente intento.
-      lastArtwork = null;
+      gotArtwork = true;
+    } else if (!gotArtwork) {
+      // Sin portada todavía para esta canción: imagen por defecto, y se sigue intentando.
       img.src = defaultArtwork;
       img.classList.add("is-default");
     }
-    // Si coincide con la anterior se deja la visible y se sigue intentando:
-    // puede ser un dato atrasado o el mismo álbum.
   }
 }
 
