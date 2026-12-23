@@ -1,6 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
+import { openMenu, isMenuOpen, isMenuOpenFor, refreshOpenMenu, type MenuOption } from "./menu";
 import defaultArtwork from "./assets/default.png";
 
 // Espejo en TypeScript de las estructuras que envía src-tauri/src/core/media.rs.
@@ -28,6 +30,168 @@ interface MediaUpdate {
   session: MediaSession | null;
   players: PlayerInfo[];
   selected: PlayerInfo | null;
+}
+
+// Último evento recibido y elección pendiente: mientras no coincida, los eventos
+// con la selección anterior se descartan para no volver un instante al viejo.
+let lastMediaUpdate: MediaUpdate = { session: null, players: [], selected: null };
+let pendingPlayerId: string | null | undefined;
+
+// --- Selector de reproductor -------------------------------------------------
+
+/// Selección efectiva: la pendiente mientras Rust no confirme la nueva.
+function currentSelection(): PlayerInfo | null {
+  if (pendingPlayerId !== undefined) {
+    if (pendingPlayerId === null) return null;
+    const known =
+      lastMediaUpdate.players.find((p) => p.id === pendingPlayerId) ??
+      (lastMediaUpdate.selected?.id === pendingPlayerId ? lastMediaUpdate.selected : null);
+    return known ?? { id: pendingPlayerId, name: "Unknown player" };
+  }
+  return lastMediaUpdate.selected;
+}
+
+function isPlayerOpen(id: string): boolean {
+  return lastMediaUpdate.players.some((p) => p.id === id);
+}
+
+function renderPlayerButton(): void {
+  const el = document.getElementById("player-name");
+  if (!el) return;
+  const sel = currentSelection();
+  if (!sel) {
+    // Automático: con sesión se muestra qué app está sonando; sin ella, "No player".
+    const session = lastMediaUpdate.session;
+    if (session) {
+      const p = lastMediaUpdate.players.find((x) => x.id === session.source_app);
+      el.textContent = `Auto: ${p ? p.name : "Unknown player"}`;
+    } else {
+      el.textContent = "No player";
+    }
+    return;
+  }
+  el.textContent = isPlayerOpen(sel.id) ? sel.name : `${sel.name} (closed)`;
+}
+
+function playerMenuOptions(): MenuOption[] {
+  const sel = currentSelection();
+  const opts: MenuOption[] = [
+    { label: "Automatic", checked: sel === null, action: () => choosePlayer(null) },
+    { label: "", separator: true },
+  ];
+  const players = lastMediaUpdate.players;
+  if (players.length === 0) {
+    opts.push({ label: "No players open", disabled: true });
+  }
+  for (const p of players) {
+    opts.push({ label: p.name, checked: sel?.id === p.id, action: () => choosePlayer(p.id) });
+  }
+  // El elegido cerrado no está en la lista pero se ve marcado como tal.
+  if (sel && !isPlayerOpen(sel.id)) {
+    const closed = sel;
+    opts.push({ label: `${closed.name} (closed)`, checked: true, action: () => choosePlayer(closed.id) });
+  }
+  return opts;
+}
+
+function renderArrows(): void {
+  const cur = currentSelection()?.id ?? lastMediaUpdate.session?.source_app ?? null;
+  const others = lastMediaUpdate.players.filter((p) => p.id !== cur).length;
+  const prev = document.getElementById("player-prev") as HTMLButtonElement | null;
+  const next = document.getElementById("player-next") as HTMLButtonElement | null;
+  if (prev) prev.disabled = others === 0;
+  if (next) next.disabled = others === 0;
+}
+
+function renderPlayerChrome(): void {
+  renderPlayerButton();
+  renderArrows();
+  // Si la lista cambió con el menú de reproductores abierto, se actualiza sin cerrarlo.
+  refreshOpenMenu();
+}
+
+function choosePlayer(id: string | null): void {
+  pendingPlayerId = id;
+  renderPlayerChrome();
+  invoke("set_player", { id }).catch((err) => {
+    console.error("[TS] Error eligiendo reproductor:", err);
+    pendingPlayerId = undefined;
+    renderPlayerChrome();
+  });
+}
+
+function stepPlayer(dir: number): void {
+  const players = lastMediaUpdate.players;
+  if (players.length === 0) return;
+  const cur = currentSelection()?.id ?? lastMediaUpdate.session?.source_app ?? null;
+  let idx = players.findIndex((p) => p.id === cur);
+  if (idx < 0) idx = 0;
+  const target = players[(idx + dir + players.length) % players.length];
+  if (!target || target.id === cur) return;
+  choosePlayer(target.id);
+}
+
+// Cuadro de versión con el mismo lenguaje visual. Los textos se escriben con
+// textContent; la versión llega de Rust vía getVersion().
+let aboutOverlay: HTMLDivElement | null = null;
+
+function showAboutDialog(): void {
+  if (aboutOverlay) return;
+  const host = document.querySelector<HTMLElement>(".wmp-window");
+  if (!host) return;
+
+  const overlay = document.createElement("div");
+  overlay.className = "about-overlay";
+  const box = document.createElement("div");
+  box.className = "about-box";
+
+  const title = document.createElement("div");
+  title.className = "about-title";
+  title.textContent = "About Retro Media Player";
+
+  const body = document.createElement("div");
+  body.className = "about-body";
+  const nameLine = document.createElement("div");
+  nameLine.textContent = "Retro Media Player";
+  const versionLine = document.createElement("div");
+  versionLine.textContent = "Version...";
+  getVersion()
+    .then((v) => {
+      versionLine.textContent = `Version ${v}`;
+    })
+    .catch(() => {
+      versionLine.textContent = "Version unknown";
+    });
+  body.appendChild(nameLine);
+  body.appendChild(versionLine);
+
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "about-ok";
+  ok.textContent = "OK";
+
+  const close = () => {
+    overlay.remove();
+    aboutOverlay = null;
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  ok.addEventListener("click", close);
+
+  box.appendChild(title);
+  box.appendChild(body);
+  box.appendChild(ok);
+  overlay.appendChild(box);
+  host.appendChild(overlay);
+  aboutOverlay = overlay;
+  document.addEventListener("keydown", onKey, true);
+  ok.focus();
 }
 
 // Los siete botones de transporte se desactivan cuando no hay reproductor.
@@ -248,8 +412,79 @@ window.addEventListener("DOMContentLoaded", async () => {
     await win.close();
   });
 
+  // --- Menús de la barra y selector de reproductor ---
+  const fileAnchor = document.getElementById("menu-file");
+  const playerAnchor = document.getElementById("menu-player");
+  const helpAnchor = document.getElementById("menu-help");
+  const playerBtn = document.getElementById("player-btn");
+  const prevPlayerBtn = document.getElementById("player-prev");
+  const nextPlayerBtn = document.getElementById("player-next");
+
+  const menuSpecs: { anchor: HTMLElement; accel: string; options: () => MenuOption[] }[] = [];
+  if (fileAnchor) {
+    menuSpecs.push({
+      anchor: fileAnchor,
+      accel: "f",
+      options: () => [
+        { label: "Minimize", action: () => { win.minimize().catch(() => undefined); } },
+        { label: "", separator: true },
+        { label: "Exit", action: () => { win.close().catch(() => undefined); } },
+      ],
+    });
+  }
+  if (playerAnchor) {
+    menuSpecs.push({ anchor: playerAnchor, accel: "p", options: playerMenuOptions });
+  }
+  if (helpAnchor) {
+    menuSpecs.push({
+      anchor: helpAnchor,
+      accel: "h",
+      options: () => [{ label: "About Retro Media Player", action: showAboutDialog }],
+    });
+  }
+
+  for (const spec of menuSpecs) {
+    spec.anchor.addEventListener("click", () => openMenu(spec.anchor, spec.options));
+    // Con un menú de la barra abierto, pasar sobre otro cambia a ese.
+    spec.anchor.addEventListener("mouseenter", () => {
+      if (isMenuOpen() && !isMenuOpenFor(spec.anchor)) {
+        openMenu(spec.anchor, spec.options);
+      }
+    });
+  }
+
+  playerBtn?.addEventListener("click", () => {
+    if (playerBtn) openMenu(playerBtn, playerMenuOptions);
+  });
+  prevPlayerBtn?.addEventListener("click", () => stepPlayer(-1));
+  nextPlayerBtn?.addEventListener("click", () => stepPlayer(1));
+
+  // Alt+F, Alt+P y Alt+H, como indican las letras subrayadas.
+  document.addEventListener("keydown", (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const spec = menuSpecs.find((m) => m.accel === e.key.toLowerCase());
+    if (spec) {
+      e.preventDefault();
+      openMenu(spec.anchor, spec.options);
+    }
+  });
+
+  renderPlayerChrome();
+
     listen<MediaUpdate>("media-update", (event) => {
-        handleMediaUpdate(event.payload.session);
+        const update = event.payload;
+        // Un evento ya emitido puede traer la elección anterior: se ignora hasta
+        // que llegue uno que coincida con la pendiente.
+        if (pendingPlayerId !== undefined) {
+            const arrived = update.selected ? update.selected.id : null;
+            if (arrived !== pendingPlayerId) return;
+            pendingPlayerId = undefined;
+        }
+        lastMediaUpdate = update;
+        // Menú, botón y flechas se actualizan en cada evento, antes del corte
+        // por isCommandPending que hace handleMediaUpdate.
+        renderPlayerChrome();
+        handleMediaUpdate(update.session);
     }).catch(err => console.error("[TS] Error al iniciar el listener:", err)); 
 
     // El HTML apunta a /src/assets/default.png, ruta que no existe en la versión

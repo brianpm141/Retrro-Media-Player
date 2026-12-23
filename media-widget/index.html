@@ -25,23 +25,21 @@
         </div>
 
         <div class="menu-bar">
-          <span><u>F</u>ile</span>
-          <span><u>V</u>iew</span>
-          <span><u>P</u>lay</span>
-          <span>F<u>a</u>vorites</span>
-          <span><u>G</u>o</span>
-          <span><u>H</u>elp</span>
+          <button type="button" class="menu-item" id="menu-file" aria-haspopup="menu"><u>F</u>ile</button>
+          <button type="button" class="menu-item" id="menu-player" aria-haspopup="menu"><u>P</u>layer</button>
+          <button type="button" class="menu-item" id="menu-help" aria-haspopup="menu"><u>H</u>elp</button>
         </div>
 
         <div class="window-body">
 
           <div class="artwork-tools">
             <div class="nav-arrows">
-              <button class="mini-btn"><div class="arrow-left"></div></button>
-              <button class="mini-btn"><div class="arrow-right"></div></button>
+              <button type="button" class="mini-btn" id="player-prev" aria-label="Previous player" title="Previous player"><div class="arrow-left"></div></button>
+              <button type="button" class="mini-btn" id="player-next" aria-label="Next player" title="Next player"><div class="arrow-right"></div></button>
             </div>
-            <button class="showcase-btn">
-              <span class="sc-icon"></span> Showcase
+            <button type="button" class="player-btn" id="player-btn" aria-label="Select player" title="Select player" aria-haspopup="menu">
+              <span id="player-name">No player</span>
+              <span class="player-caret"></span>
             </button>
           </div>
 
