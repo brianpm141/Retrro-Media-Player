@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
 use super::MediaAdapter;
-use crate::core::media::{MediaMetadata, MediaSession, PlaybackState};
+use crate::core::media::{MediaMetadata, MediaSession, PlaybackState, VolumeState};
 
 use windows::{
     core::Result as WinResult,
@@ -421,6 +421,41 @@ impl WindowsAdapter {
             endpoint
                 .SetMasterVolumeLevelScalar(safe_level, std::ptr::null())
                 .map_err(|e| format!("Error fijando volumen: {:?}", e))?;
+
+            // Mover el control del widget siempre debe sonar, aunque el sistema
+            // estuviera silenciado.
+            if safe_level > 0.0 {
+                endpoint
+                    .SetMute(false, std::ptr::null())
+                    .map_err(|e| format!("Error quitando silencio: {:?}", e))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lee nivel y silencio del dispositivo predeterminado con un solo endpoint.
+    pub fn get_volume_state(&self) -> Result<VolumeState, String> {
+        let endpoint = Self::get_audio_endpoint()?;
+        unsafe {
+            let level = endpoint
+                .GetMasterVolumeLevelScalar()
+                .map_err(|e| format!("Error leyendo volumen: {:?}", e))?;
+
+            let muted = endpoint
+                .GetMute()
+                .map_err(|e| format!("Error leyendo silencio: {:?}", e))?
+                .as_bool();
+
+            Ok(VolumeState { level, muted })
+        }
+    }
+
+    pub fn set_mute(&self, muted: bool) -> Result<(), String> {
+        let endpoint = Self::get_audio_endpoint()?;
+        unsafe {
+            endpoint
+                .SetMute(muted, std::ptr::null())
+                .map_err(|e| format!("Error fijando silencio: {:?}", e))?;
         }
         Ok(())
     }

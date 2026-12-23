@@ -3,7 +3,7 @@ mod core;
 
 use adapters::windows::WindowsAdapter;
 use adapters::MediaAdapter;
-use core::media::MediaSession;
+use core::media::{MediaSession, VolumeState};
 use tauri::Emitter;
 
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -81,6 +81,18 @@ async fn get_volume() -> Result<f32, String> {
     adapter.get_volume()
 }
 
+#[tauri::command]
+async fn get_volume_state() -> Result<VolumeState, String> {
+    let adapter = WindowsAdapter;
+    adapter.get_volume_state()
+}
+
+#[tauri::command]
+async fn set_mute(muted: bool) -> Result<(), String> {
+    let adapter = WindowsAdapter;
+    adapter.set_mute(muted)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -110,6 +122,37 @@ pub fn run() {
                 }
             });
 
+            // Segundo hilo: vigila el volumen y silencio del sistema. Se mantiene
+            // separado del sondeo de medios. get_volume_state pide el dispositivo
+            // predeterminado en cada lectura, así sigue funcionando al cambiar de
+            // bocinas a auriculares. Un fallo de audio (p. ej. sin dispositivo) se
+            // ignora y se reintenta: el perfil release usa panic = "abort".
+            let volume_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+
+                let adapter = WindowsAdapter;
+                let mut last_emitted: Option<VolumeState> = None;
+
+                loop {
+                    if let Ok(current) = adapter.get_volume_state() {
+                        let changed = match last_emitted {
+                            None => true,
+                            Some(prev) => {
+                                prev.muted != current.muted
+                                    || (prev.level - current.level).abs() > 0.001
+                            }
+                        };
+                        if changed && volume_handle.emit("volume-update", &current).is_ok() {
+                            last_emitted = Some(current);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -123,7 +166,9 @@ pub fn run() {
             fast_forward_media,
             next_media,
             set_volume,
-            get_volume
+            get_volume,
+            get_volume_state,
+            set_mute
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

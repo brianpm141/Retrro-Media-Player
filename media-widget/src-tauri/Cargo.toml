@@ -28,6 +28,7 @@ windows = { version = "0.56", features = [
   "Media",
   "Media_Control",
   "Storage_Streams",
+  "Win32_Foundation",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_System_Com"

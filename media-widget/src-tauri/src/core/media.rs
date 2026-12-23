@@ -23,3 +23,10 @@ pub struct MediaSession {
     pub state: PlaybackState,
     pub metadata: Option<MediaMetadata>,
 }
+
+/// Estado del volumen del dispositivo de salida predeterminado de Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct VolumeState {
+    pub level: f32,
+    pub muted: bool,
+}
