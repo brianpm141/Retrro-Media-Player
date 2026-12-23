@@ -459,17 +459,6 @@ impl WindowsAdapter {
         }
         Ok(())
     }
-
-    pub fn get_volume(&self) -> Result<f32, String> {
-        let endpoint = Self::get_audio_endpoint()?;
-        unsafe {
-            let level = endpoint
-                .GetMasterVolumeLevelScalar()
-                .map_err(|e| format!("Error leyendo volumen: {:?}", e))?;
-
-            Ok(level)
-        }
-    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,12 @@ let playbackOffset = 0;
 let isCommandPending = false;
 let isDraggingVolume = false;
 let isMuted = false;
-let savedVolume = 0.5;
+
+// Sincronización de volumen: los eventos volume-update se ignoran durante el
+// arrastre y hasta 300 ms después de soltar; luego se pide el estado real una vez.
+let volumeEventsSuppressedUntil = 0;
+let volumeInvokeInFlight = false;
+let pendingVolumeLevel: number | null = null;
 
 window.addEventListener("DOMContentLoaded", async () => {
   const win = await getCurrentWindow();
@@ -34,25 +39,55 @@ window.addEventListener("DOMContentLoaded", async () => {
   const volLabel = document.getElementById("vol-label");
   const speakerIcon = document.getElementById("speaker-icon");
 
-    const updateVolumeUI = (percent: number) => {
-        const p = Math.max(0, Math.min(1, percent));
-        
-        if (volFill) volFill.style.width = `${p * 100}%`;
-        if (volHandle) volHandle.style.left = `${p * 100}%`;
+    const applyVolumeState = (state: { level: number; muted: boolean }) => {
+        isMuted = state.muted;
+        const p = Math.max(0, Math.min(1, state.level));
 
-        if (volLabel) {
-            if (p === 0 && isMuted) {
+        if (state.muted) {
+            if (volFill) volFill.style.width = "0%";
+            if (volHandle) volHandle.style.left = "0px";
+            if (volLabel) {
                 volLabel.textContent = "MUTE";
-                volLabel.style.color = "#ff5555"; 
-            } else {
-                volLabel.textContent = `${Math.round(p * 100)}%`;
-                volLabel.style.color = ""; 
+                volLabel.style.color = "#ff5555";
             }
+            if (speakerIcon) speakerIcon.style.opacity = "0.3";
+            return;
         }
 
+        if (volFill) volFill.style.width = `${p * 100}%`;
+        if (volHandle) volHandle.style.left = `${p * 100}%`;
+        if (volLabel) {
+            volLabel.textContent = `${Math.round(p * 100)}%`;
+            volLabel.style.color = "";
+        }
         if (speakerIcon) {
             speakerIcon.style.opacity = (p === 0) ? "0.3" : "1";
         }
+    };
+
+    // Envía un solo set_volume a la vez: los comandos son asíncronos y podrían
+    // terminar en desorden. Si llegan más movimientos con uno pendiente, se guarda
+    // solo el último nivel y se envía al terminar.
+    const sendVolume = (level: number) => {
+        pendingVolumeLevel = level;
+        if (volumeInvokeInFlight) return;
+        volumeInvokeInFlight = true;
+
+        const pump = () => {
+            const next = pendingVolumeLevel;
+            pendingVolumeLevel = null;
+            if (next === null) {
+                volumeInvokeInFlight = false;
+                return;
+            }
+            invoke('set_volume', { level: next })
+                .catch(err => console.error("[TS] Error volumen:", err))
+                .finally(() => {
+                    if (pendingVolumeLevel === null) volumeInvokeInFlight = false;
+                    else pump();
+                });
+        };
+        pump();
     };
 
     if (volContainer) {
@@ -60,16 +95,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             const rect = volContainer.getBoundingClientRect();
             const clickX = Math.max(0, e.clientX - rect.left);
             const percent = Math.min(1, clickX / rect.width);
-            
-            if (isMuted && percent > 0) {
-                isMuted = false;
-            }
-            if (!isMuted) {
-                savedVolume = percent;
-            }
 
-            updateVolumeUI(percent); 
-            invoke('set_volume', { level: percent }).catch(err => console.error("[TS] Error volumen:", err));
+            // Mover el control del widget siempre se escucha: Rust quita el silencio.
+            applyVolumeState({ level: percent, muted: false });
+            sendVolume(percent);
         };
 
         volContainer.addEventListener('mousedown', (e) => {
@@ -82,48 +111,48 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
 
         window.addEventListener('mouseup', () => {
+            if (!isDraggingVolume) return;
             isDraggingVolume = false;
+            volumeEventsSuppressedUntil = Date.now() + 300;
+            // Pasados 300 ms, se pide el estado real por si se ignoró un cambio externo.
+            window.setTimeout(async () => {
+                try {
+                    applyVolumeState(await invoke('get_volume_state') as { level: number; muted: boolean });
+                } catch (err) {
+                    console.error("[TS] Error releyendo volumen:", err);
+                }
+            }, 300);
         });
     }
 
     if (muteBtn) {
         muteBtn.addEventListener('click', async (e) => {
             e.preventDefault();
-            console.log("[TS] ¡Boton Mute clickeado!"); 
-            
             try {
-                const currentVol = await invoke('get_volume') as number;
-                console.log("[TS] Volumen actual leído de Rust:", currentVol); 
-
-                if (currentVol > 0) {
-                    savedVolume = currentVol; 
-                    isMuted = true;
-                    updateVolumeUI(0);
-                    await invoke('set_volume', { level: 0.0 });
-                    console.log("[TS] Orden de MUTE enviada");
-                } else {
-                    isMuted = false;
-                    const restoreVol = savedVolume > 0 ? savedVolume : 0.5; 
-                    updateVolumeUI(restoreVol);
-                    await invoke('set_volume', { level: restoreVol });
-                    console.log("[TS] Orden de DES-MUTE enviada al volumen:", restoreVol);
-                }
+                // Invierte el silencio real de Windows; el nivel anterior lo
+                // conserva el sistema, así que no hay que guardarlo aquí.
+                await invoke('set_mute', { muted: !isMuted });
             } catch (err) {
-                console.error("[TS] Error fatal en Mute:", err); 
+                console.error("[TS] Error en Mute:", err);
             }
         });
     } else {
         console.error("[TS] ERROR: No se encontró el botón mute-btn en el DOM al cargar la app.");
     }
 
-    invoke('get_volume')
-        .then((vol: any) => {
-            if (typeof vol === 'number') {
-                savedVolume = vol;
-                if (vol === 0) isMuted = true;
-                updateVolumeUI(vol);
-            }
-        })
+    // El listener se registra antes de pedir el estado inicial para no perder cambios.
+    try {
+        await listen("volume-update", (event: any) => {
+            if (isDraggingVolume) return;
+            if (Date.now() < volumeEventsSuppressedUntil) return;
+            applyVolumeState(event.payload);
+        });
+    } catch (err) {
+        console.error("[TS] Error al iniciar el listener de volumen:", err);
+    }
+
+    invoke('get_volume_state')
+        .then((state: any) => applyVolumeState(state))
         .catch(err => console.error("[TS] Error leyendo vol inicial:", err));
 
   minimizeBtn?.addEventListener("click", async (e) => {

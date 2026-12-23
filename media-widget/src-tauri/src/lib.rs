@@ -76,12 +76,6 @@ async fn set_volume(level: f32) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn get_volume() -> Result<f32, String> {
-    let adapter = WindowsAdapter;
-    adapter.get_volume()
-}
-
-#[tauri::command]
 async fn get_volume_state() -> Result<VolumeState, String> {
     let adapter = WindowsAdapter;
     adapter.get_volume_state()
@@ -166,7 +160,6 @@ pub fn run() {
             fast_forward_media,
             next_media,
             set_volume,
-            get_volume,
             get_volume_state,
             set_mute
         ])
