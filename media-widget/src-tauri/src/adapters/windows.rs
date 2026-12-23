@@ -20,16 +20,101 @@ use crate::core::media::{MediaMetadata, MediaSession, PlaybackState};
 use windows::{
     core::Result as WinResult,
     Media::Control::{
+        GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus,
     },
 };
+
+/// Ticks de 100 ns entre 1601-01-01 (época de Windows) y 1970-01-01 (época Unix).
+const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+
+/// Estima la posición real de reproducción.
+///
+/// `timeline.Position()` es solo la última posición publicada por el reproductor,
+/// válida en el instante `last_updated`. Mientras hay reproducción se avanza esa
+/// posición según el tiempo transcurrido desde entonces y la velocidad de
+/// reproducción, y se recorta al rango de la línea de tiempo.
+fn estimate_position(
+    start: i64,
+    end: i64,
+    reported: i64,
+    last_updated: i64,
+    now: i64,
+    playing: bool,
+    rate: f64,
+) -> i64 {
+    let mut position = reported;
+    if playing && last_updated > UNIX_EPOCH_TICKS && now > last_updated {
+        let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
+        let elapsed = (now - last_updated) as f64 * rate;
+        position = position.saturating_add(elapsed as i64);
+    }
+    if end > start {
+        position.clamp(start, end)
+    } else {
+        position.max(start)
+    }
+}
+
+/// Hora actual en ticks de 100 ns desde la época de Windows.
+fn now_ticks() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| UNIX_EPOCH_TICKS + (d.as_nanos() / 100) as i64)
+        .unwrap_or(UNIX_EPOCH_TICKS)
+}
 
 pub struct WindowsAdapter;
 
 impl WindowsAdapter {
     fn get_manager() -> WinResult<GlobalSystemMediaTransportControlsSessionManager> {
         GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()
+    }
+
+    /// Lee la línea de tiempo de la sesión y devuelve (start, end, position) en
+    /// ticks de 100 ns, con la posición ya estimada al instante actual.
+    fn read_timeline(
+        session: &GlobalSystemMediaTransportControlsSession,
+    ) -> Result<(i64, i64, i64), String> {
+        let timeline = session
+            .GetTimelineProperties()
+            .map_err(|e| format!("Timeline error: {:?}", e))?;
+
+        let start = timeline
+            .StartTime()
+            .map_err(|e| format!("{:?}", e))?
+            .Duration;
+        let end = timeline
+            .EndTime()
+            .map_err(|e| format!("{:?}", e))?
+            .Duration;
+        let reported = timeline
+            .Position()
+            .map_err(|e| format!("{:?}", e))?
+            .Duration;
+        let last_updated = timeline
+            .LastUpdatedTime()
+            .map(|t| t.UniversalTime)
+            .unwrap_or(0);
+
+        let playback_info = session
+            .GetPlaybackInfo()
+            .map_err(|e| format!("Playback info error: {:?}", e))?;
+
+        let playing = matches!(
+            playback_info.PlaybackStatus(),
+            Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        );
+        let rate = playback_info
+            .PlaybackRate()
+            .and_then(|r| r.Value())
+            .unwrap_or(1.0);
+
+        let position =
+            estimate_position(start, end, reported, last_updated, now_ticks(), playing, rate);
+
+        Ok((start, end, position))
     }
 }
 
@@ -91,19 +176,7 @@ impl MediaAdapter for WindowsAdapter {
             Err(_) => None,
         };
 
-        let timeline = session
-            .GetTimelineProperties()
-            .map_err(|e| format!("Timeline error: {:?}", e))?;
-
-        let start = timeline
-            .StartTime()
-            .map_err(|e| format!("{:?}", e))?
-            .Duration;
-        let end = timeline.EndTime().map_err(|e| format!("{:?}", e))?.Duration;
-        let position = timeline
-            .Position()
-            .map_err(|e| format!("{:?}", e))?
-            .Duration;
+        let (start, end, position) = Self::read_timeline(&session)?;
 
         let duration = if end > start { end - start } else { 0 };
 
@@ -113,7 +186,7 @@ impl MediaAdapter for WindowsAdapter {
             album,
             artwork_url,
             duration_ms: Some(duration as u64 / 10_000),
-            position_ms: Some((position - start) as u64 / 10_000),
+            position_ms: Some((position - start).max(0) as u64 / 10_000),
         };
 
         Ok(Some(MediaSession {
@@ -278,28 +351,14 @@ impl WindowsAdapter {
             Err(_) => return Ok(()),
         };
 
-        let timeline = match session.GetTimelineProperties() {
+        let (start, _end, position) = match Self::read_timeline(&session) {
             Ok(t) => t,
             Err(_) => return Ok(()),
         };
 
-        let position = match timeline.Position() {
-            Ok(p) => p.Duration,
-            Err(_) => return Ok(()),
-        };
-
-        let start = match timeline.StartTime() {
-            Ok(s) => s.Duration,
-            Err(_) => 0,
-        };
-
         let ten_seconds_ticks: i64 = 100_000_000;
 
-        let new_position = if position - ten_seconds_ticks < start {
-            start
-        } else {
-            position - ten_seconds_ticks
-        };
+        let new_position = (position - ten_seconds_ticks).max(start);
 
         if let Ok(async_op) = session.TryChangePlaybackPositionAsync(new_position) {
             let _ = async_op.get();
@@ -316,28 +375,14 @@ impl WindowsAdapter {
             Err(_) => return Ok(()),
         };
 
-        let timeline = match session.GetTimelineProperties() {
+        let (_start, end, position) = match Self::read_timeline(&session) {
             Ok(t) => t,
-            Err(_) => return Ok(()),
-        };
-
-        let position = match timeline.Position() {
-            Ok(p) => p.Duration,
-            Err(_) => return Ok(()),
-        };
-
-        let end = match timeline.EndTime() {
-            Ok(e) => e.Duration,
             Err(_) => return Ok(()),
         };
 
         let ten_seconds_ticks: i64 = 100_000_000;
 
-        let new_position = if position + ten_seconds_ticks > end {
-            end
-        } else {
-            position + ten_seconds_ticks
-        };
+        let new_position = (position + ten_seconds_ticks).min(end);
 
         if let Ok(async_op) = session.TryChangePlaybackPositionAsync(new_position) {
             let _ = async_op.get();
@@ -389,5 +434,77 @@ impl WindowsAdapter {
 
             Ok(level)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TICKS_PER_SEC: i64 = 10_000_000;
+    const THREE_MIN: i64 = 180 * TICKS_PER_SEC;
+
+    /// Instante de referencia posterior a la época de Windows, como los que
+    /// devolvía `LastUpdatedTime()` en una sesión real.
+    fn base() -> i64 {
+        UNIX_EPOCH_TICKS + 1_000 * TICKS_PER_SEC
+    }
+
+    #[test]
+    fn reproduciendo_avanza_desde_la_ultima_actualizacion() {
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 50 * TICKS_PER_SEC, b, b + 5 * TICKS_PER_SEC, true, 1.0);
+        assert_eq!(p, 55 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn en_pausa_conserva_la_posicion_publicada() {
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 50 * TICKS_PER_SEC, b, b + 5 * TICKS_PER_SEC, false, 1.0);
+        assert_eq!(p, 50 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn last_updated_en_cero_se_ignora() {
+        // Apps que no rellenan LastUpdatedTime: no se avanza nada.
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 50 * TICKS_PER_SEC, 0, b, true, 1.0);
+        assert_eq!(p, 50 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn now_anterior_a_last_updated_no_retrocede() {
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 50 * TICKS_PER_SEC, b, b - 3 * TICKS_PER_SEC, true, 1.0);
+        assert_eq!(p, 50 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn limita_en_end() {
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 178 * TICKS_PER_SEC, b, b + 10 * TICKS_PER_SEC, true, 1.0);
+        assert_eq!(p, THREE_MIN);
+    }
+
+    #[test]
+    fn velocidad_duplica_el_tiempo_transcurrido() {
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 50 * TICKS_PER_SEC, b, b + 5 * TICKS_PER_SEC, true, 2.0);
+        assert_eq!(p, 60 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn velocidad_cero_se_trata_como_una() {
+        let b = base();
+        let p = estimate_position(0, THREE_MIN, 50 * TICKS_PER_SEC, b, b + 5 * TICKS_PER_SEC, true, 0.0);
+        assert_eq!(p, 55 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn end_igual_a_start_no_invierte_el_plano() {
+        // Línea de tiempo vacía: el resultado nunca baja de start.
+        let b = base();
+        let p = estimate_position(10 * TICKS_PER_SEC, 10 * TICKS_PER_SEC, 0, 0, b, true, 1.0);
+        assert_eq!(p, 10 * TICKS_PER_SEC);
     }
 }
