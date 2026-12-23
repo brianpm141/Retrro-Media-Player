@@ -40,6 +40,12 @@ async fn pause_media() -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn stop_media() -> Result<(), String> {
+    let adapter = WindowsAdapter;
+    adapter.stop()
+}
+
+#[tauri::command]
 async fn previous_media() -> Result<(), String> {
     let adapter = WindowsAdapter;
     adapter.previous()
@@ -184,6 +190,7 @@ pub fn run() {
             seek_media,
             play_media,
             pause_media,
+            stop_media,
             previous_media,
             rewind_media,
             fast_forward_media,

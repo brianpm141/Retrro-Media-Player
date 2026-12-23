@@ -37,9 +37,38 @@ interface MediaUpdate {
 let lastMediaUpdate: MediaUpdate = { session: null, players: [], selected: null };
 let pendingPlayerId: string | null | undefined;
 
+// --- Barra de estado ----------------------------------------------------------
+// Los elementos se cachean en DOMContentLoaded; los textos solo se reescriben
+// cuando cambian.
+let statusStateEl: HTMLElement | null = null;
+let statusTimeEl: HTMLElement | null = null;
+
+function setStatusState(text: string): void {
+  if (statusStateEl && statusStateEl.textContent !== text) {
+    statusStateEl.textContent = text;
+  }
+}
+
+function formatTime(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = String(totalSec % 60).padStart(2, "0");
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${s}`;
+  }
+  return `${m}:${s}`;
+}
+
+function setStatusTime(text: string): void {
+  if (statusTimeEl && statusTimeEl.textContent !== text) {
+    statusTimeEl.textContent = text;
+  }
+}
+
 // --- Selector de reproductor -------------------------------------------------
 
-/// Selección efectiva: la pendiente mientras Rust no confirme la nueva.
+// Selección efectiva: la pendiente mientras Rust no confirme la nueva.
 function currentSelection(): PlayerInfo | null {
   if (pendingPlayerId !== undefined) {
     if (pendingPlayerId === null) return null;
@@ -234,6 +263,8 @@ function showNoPlayback() {
   if (showEl) showEl.textContent = "No playback";
   if (authorEl) authorEl.textContent = "";
   if (albumEl) albumEl.textContent = "";
+  setStatusState("No player");
+  setStatusTime("");
 
   // Volumen y silencio no se tocan: hablan con el sistema, no con el reproductor.
   setTransportDisabled(true);
@@ -492,6 +523,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     const artworkImg = document.getElementById("track-image") as HTMLImageElement | null;
     if (artworkImg) artworkImg.src = defaultArtwork;
 
+    statusStateEl = document.getElementById("status-state");
+    statusTimeEl = document.getElementById("status-time");
+
     requestAnimationFrame(animateSeek);
 
     if (playBtn) {
@@ -531,12 +565,12 @@ window.addEventListener("DOMContentLoaded", async () => {
             e.preventDefault();
             if (isCommandPending) return;
             isCommandPending = true;
-            if (isPlaying) {
-                isPlaying = false;
-                playbackOffset += (Date.now() - playbackStartTime);
-            }
+            // Stop: pausa y vuelve al inicio (stop_media hace ambas en Rust).
+            isPlaying = false;
+            playbackOffset = 0;
+            playbackStartTime = Date.now();
 
-            invoke('pause_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
+            invoke('stop_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
             setTimeout(() => { isCommandPending = false; }, 500); 
 
         });
@@ -642,6 +676,7 @@ async function handleMediaUpdate(state: MediaSession | null) {
     // La duración puede llegar como 0 al cambiar de título y completarse después,
     // así que se relee en cada actualización, no solo al cambiar la canción.
     durationMs = metadata.duration_ms || 0;
+    setStatusState(state.state);
 
     // source_app forma parte de la clave: cambiar de reproductor renueva la
     // portada aunque sea la misma canción.
@@ -703,17 +738,21 @@ function animateSeek() {
       if (isPlaying) {
         currentPosition += (Date.now() - playbackStartTime);
       }
+      currentPosition = Math.min(Math.max(currentPosition, 0), durationMs);
 
-      const percent = Math.min(Math.max(currentPosition / durationMs, 0), 1);
+      const percent = currentPosition / durationMs;
       const maxWidth = track.clientWidth - thumb.clientWidth;
       const offset = maxWidth * percent;
 
       thumb.style.left = `${offset}px`;
       fill.style.width = `${percent * 100}%`;
+      // La barra de estado usa la misma posición calculada aquí.
+      setStatusTime(`${formatTime(currentPosition)} / ${formatTime(durationMs)}`);
     } else {
       // Sin duración conocida la barra no debe conservar el progreso anterior.
       thumb.style.left = "0px";
       fill.style.width = "0%";
+      setStatusTime("");
     }
   }
 

@@ -19,7 +19,7 @@
           </div>
           <div class="window-controls" data-tauri-drag-region="false">
             <button id="minimize" aria-label="Minimize"><div class="icon-min"></div></button>
-            <button id="maximize" aria-label="Maximize"><div class="icon-max"></div></button>
+            <button id="maximize" aria-label="Maximize" disabled><div class="icon-max"></div></button>
             <button id="close" aria-label="Close"><div class="icon-close"></div></button>
           </div>
         </div>
@@ -100,10 +100,9 @@
 
             </div>
 
-            <div class="deco-bar-row">
-                <div class="deco-box">
-                    <div class="deco-arrow"></div>
-                </div>
+            <div class="status-bar">
+                <span id="status-state">No player</span>
+                <span id="status-time"></span>
             </div>
 
           </div>
@@ -129,12 +128,6 @@
                 </div>
                 <div class="meta-divider"></div>
                 <div class="meta-empty"></div>
-            </div>
-
-            <div class="scrollbar-gutter">
-                <div class="scroll-btn up"></div>
-                <div class="scroll-track"></div>
-                <div class="scroll-btn down"></div>
             </div>
           </div>
 

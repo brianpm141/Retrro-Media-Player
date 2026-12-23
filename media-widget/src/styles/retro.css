@@ -90,6 +90,13 @@ html, body {
 
 .icon-min { width: 6px; height: 2px; background: black; margin-top: 6px; }
 .icon-max { width: 8px; height: 7px; border-top: 2px solid black; border: 1px solid black; }
+
+/* Maximizar no hace nada: la ventana nunca cambia de tamaño. */
+.window-controls button:disabled { pointer-events: none; }
+.window-controls button:disabled .icon-max {
+  border-color: var(--win-shadow);
+  filter: drop-shadow(1px 1px 0 var(--win-hilight));
+}
 .icon-close { width: 8px; height: 8px; position: relative; }
 .icon-close::before, .icon-close::after {
   content: ''; position: absolute; width: 100%; height: 1px; background: black; top: 3px; left: 0;
@@ -418,21 +425,6 @@ html, body {
     pointer-events: none !important; /* Blindaje para que no robe los clics del botón */
 }
 
-/* 3. Decorative Dropdown Box */
-.deco-bar-row { width: 100%; margin-top: 2px; }
-.deco-box {
-  width: 100%; height: 18px; background: var(--win-light); display: flex; justify-content: flex-end;
-  border-top: 1px solid var(--win-shadow); border-left: 1px solid var(--win-shadow);
-  border-right: 1px solid var(--win-hilight); border-bottom: 1px solid var(--win-hilight);
-}
-.deco-arrow {
-  width: 16px; height: 100%; background: var(--win-bg); display: flex; justify-content: center; align-items: center;
-  border-top: 1px solid var(--win-hilight); border-left: 1px solid var(--win-hilight);
-  border-right: 1px solid var(--win-shadow); border-bottom: 1px solid var(--win-shadow);
-}
-/* Flechita negra apuntando abajo */
-.deco-arrow::after { content: ''; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 4px solid #000; margin-top: 2px; }
-
 /* ================================= */
 /* ========= METADATA ============= */
 /* ================================= */
@@ -453,26 +445,6 @@ html, body {
 .meta-divider { height: 1px; background: #404040; margin: 2px 0; width: 100%; }
 .meta-empty { flex-grow: 1; }
 
-/* Fake Scrollbar derecha */
-.scrollbar-gutter {
-  width: 14px; background: var(--win-bg); display: flex; flex-direction: column;
-  border-left: 1px solid var(--win-shadow);
-}
-.scroll-btn {
-  width: 100%; height: 14px; background: var(--win-bg); position: relative;
-  border-top: 1px solid var(--win-hilight); border-left: 1px solid var(--win-hilight);
-  border-right: 1px solid var(--win-dark); border-bottom: 1px solid var(--win-dark);
-}
-.scroll-btn::after { content:''; position: absolute; border: 4px solid transparent; left: 2px; }
-.scroll-btn.up::after { border-bottom-color: #000; top: 2px; }
-.scroll-btn.down::after { border-top-color: #000; top: 5px; }
-
-.scroll-track {
-  flex: 1; background: var(--win-light);
-  background-image: radial-gradient(#FFF 15%, transparent 16%), radial-gradient(#FFF 15%, transparent 16%);
-  background-size: 4px 4px;
-}
-
 /* ================================= */
 /* ========= STATUS BAR =========== */
 /* ================================= */
@@ -480,4 +452,5 @@ html, body {
   border-top: 1px solid var(--win-shadow); border-left: 1px solid var(--win-shadow);
   border-right: 1px solid var(--win-hilight); border-bottom: 1px solid var(--win-hilight);
   padding: 2px 4px; color: #000; height: 18px; display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; margin-top: 2px; white-space: nowrap;
 }

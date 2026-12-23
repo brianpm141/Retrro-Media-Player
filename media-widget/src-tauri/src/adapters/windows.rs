@@ -421,6 +421,33 @@ impl WindowsAdapter {
         Ok(())
     }
 
+    /// Stop: pausa, espera el resultado y mueve la posición al inicio. Si la app
+    /// no permite buscar posición, queda en pausa: no es un error. No se usa
+    /// TryStopAsync porque su soporte depende de cada reproductor.
+    pub fn stop(&self) -> Result<(), String> {
+        let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
+
+        let session = match session_for(&manager, selected_player().as_deref()) {
+            Some(s) => s,
+            None => return Ok(()),
+        };
+
+        if let Ok(async_op) = session.TryPauseAsync() {
+            let _ = async_op.get();
+        }
+
+        let (start, _end, _position) = match Self::read_timeline(&session) {
+            Ok(t) => t,
+            Err(_) => return Ok(()),
+        };
+
+        if let Ok(async_op) = session.TryChangePlaybackPositionAsync(start) {
+            let _ = async_op.get();
+        }
+
+        Ok(())
+    }
+
     pub fn previous(&self) -> Result<(), String> {
         let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
         if let Some(session) = session_for(&manager, selected_player().as_deref()) {
