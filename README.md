@@ -37,9 +37,10 @@ Aquí puedes ver cómo luce el widget controlando diferentes aplicaciones:
 Puedes descargar el archivo de instalación que se encuentra en la carpeta de ejecutables.
 
 ```
-Ejecutable\Retro Media Player_0.1.0
+Ejecutable\Retro Media Player_0.2.0.exe
 ```
 
+La última pantalla del instalador permite elegir si la aplicación inicia con Windows. Después puedes cambiarlo en **Options > Start with Windows**.
 
 > [!NOTE]
 > Estamos trabajando en las versiones de Linux y MacOS
