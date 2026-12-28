@@ -296,11 +296,7 @@ function showNoPlayback() {
   lastTrackKey = null;
   artworkAttempt++; // cancela las lecturas de portada en curso
 
-  const img = document.getElementById("track-image") as HTMLImageElement | null;
-  if (img) {
-    img.src = defaultArtwork;
-    img.classList.add("is-default");
-  }
+  setArtwork(null);
 
   const showEl = document.getElementById("meta-show");
   const authorEl = document.getElementById("meta-author");
@@ -578,8 +574,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     // El HTML apunta a /src/assets/default.png, ruta que no existe en la versión
     // compilada (Vite agrega hash al nombre). Se fija desde el módulo importado.
-    const artworkImg = document.getElementById("track-image") as HTMLImageElement | null;
-    if (artworkImg) artworkImg.src = defaultArtwork;
+    setArtwork(null);
 
     statusStateEl = document.getElementById("status-state");
     statusTimeEl = document.getElementById("status-time");
@@ -823,10 +818,24 @@ function animateSeek() {
 // atrasado de la canción anterior no gane cuando se cambia rápido de canción.
 let artworkAttempt = 0;
 
+// Portada y fondo desenfocado cambian siempre juntos. Con null se muestra la
+// imagen por defecto, que llena el marco y no necesita fondo.
+function setArtwork(src: string | null) {
+  const img = document.getElementById("track-image") as HTMLImageElement | null;
+  const bg = document.getElementById("track-image-bg") as HTMLImageElement | null;
+  if (img) {
+    img.src = src ?? defaultArtwork;
+    img.classList.toggle("is-default", src === null);
+  }
+  if (bg) {
+    if (src) bg.src = src;
+    else bg.removeAttribute("src");
+    bg.hidden = src === null;
+  }
+}
+
 async function refreshArtwork(trackKey: string) {
   const attempt = ++artworkAttempt;
-  const img = document.getElementById("track-image") as HTMLImageElement | null;
-  if (!img) return;
 
   const canceled = () => attempt !== artworkAttempt || trackKey !== lastTrackKey;
   const started = Date.now();
@@ -851,13 +860,11 @@ async function refreshArtwork(trackKey: string) {
 
     if (artwork) {
       // Última portada recibida hasta ahora: es la que queda visible.
-      img.src = artwork;
-      img.classList.remove("is-default");
+      setArtwork(artwork);
       gotArtwork = true;
     } else if (!gotArtwork) {
       // Sin portada todavía para esta canción: imagen por defecto, y se sigue intentando.
-      img.src = defaultArtwork;
-      img.classList.add("is-default");
+      setArtwork(null);
     }
   }
 }
