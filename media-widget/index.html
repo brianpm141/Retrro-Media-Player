@@ -19,38 +19,38 @@
           </div>
           <div class="window-controls" data-tauri-drag-region="false">
             <button id="minimize" aria-label="Minimize"><div class="icon-min"></div></button>
-            <button id="maximize" aria-label="Maximize"><div class="icon-max"></div></button>
+            <button id="maximize" aria-label="Maximize" disabled><div class="icon-max"></div></button>
             <button id="close" aria-label="Close"><div class="icon-close"></div></button>
           </div>
         </div>
 
         <div class="menu-bar">
-          <span><u>F</u>ile</span>
-          <span><u>V</u>iew</span>
-          <span><u>P</u>lay</span>
-          <span>F<u>a</u>vorites</span>
-          <span><u>G</u>o</span>
-          <span><u>H</u>elp</span>
+          <button type="button" class="menu-item" id="menu-file" aria-haspopup="menu"><u>F</u>ile</button>
+          <button type="button" class="menu-item" id="menu-player" aria-haspopup="menu"><u>P</u>layer</button>
+          <button type="button" class="menu-item" id="menu-options" aria-haspopup="menu"><u>O</u>ptions</button>
+          <button type="button" class="menu-item" id="menu-help" aria-haspopup="menu"><u>H</u>elp</button>
         </div>
 
         <div class="window-body">
 
           <div class="artwork-tools">
             <div class="nav-arrows">
-              <button class="mini-btn"><div class="arrow-left"></div></button>
-              <button class="mini-btn"><div class="arrow-right"></div></button>
+              <button type="button" class="mini-btn" id="player-prev" aria-label="Previous player" title="Previous player"><div class="arrow-left"></div></button>
+              <button type="button" class="mini-btn" id="player-next" aria-label="Next player" title="Next player"><div class="arrow-right"></div></button>
             </div>
-            <button class="showcase-btn">
-              <span class="sc-icon"></span> Showcase
+            <button type="button" class="player-btn" id="player-btn" aria-label="Select player" title="Select player" aria-haspopup="menu">
+              <span id="player-name">No player</span>
+              <span class="player-caret"></span>
             </button>
           </div>
 
           <div class="artwork-container">
+            <img id="track-image-bg" class="artwork-bg" alt="" aria-hidden="true" hidden />
             <img
               id="track-image"
               src="/src/assets/default.png"
               alt="Track artwork"
-              class="artwork-img"
+              class="artwork-img is-default"
             />
           </div>
 
@@ -69,23 +69,23 @@
             <div class="controls-row">
                 
                 <div class="btn-group">
-                    <button class="ctrl-btn" aria-label="Play"><div class="icon-play"></div></button>
-                    <button class="ctrl-btn" aria-label="Pause"><div class="icon-pause"></div></button>
-                    <button class="ctrl-btn" aria-label="Stop"><div class="icon-stop"></div></button>
+                    <button class="ctrl-btn" aria-label="Play" disabled><div class="icon-play"></div></button>
+                    <button class="ctrl-btn" aria-label="Pause" disabled><div class="icon-pause"></div></button>
+                    <button class="ctrl-btn" aria-label="Stop" disabled><div class="icon-stop"></div></button>
                 </div>
 
                 <div class="divider-v"></div>
 
                 <div class="btn-group">
-                    <button class="ctrl-btn" aria-label="Skip Back"><div class="icon-skip-back"></div></button>
-                    <button class="ctrl-btn" aria-label="Rewind"><div class="icon-rewind"></div></button>
-                    <button class="ctrl-btn" aria-label="Fast Forward"><div class="icon-ff"></div></button>
-                    <button class="ctrl-btn" aria-label="Skip Fwd"><div class="icon-skip-fwd"></div></button>
+                    <button class="ctrl-btn" aria-label="Skip Back" disabled><div class="icon-skip-back"></div></button>
+                    <button class="ctrl-btn" aria-label="Rewind" disabled><div class="icon-rewind"></div></button>
+                    <button class="ctrl-btn" aria-label="Fast Forward" disabled><div class="icon-ff"></div></button>
+                    <button class="ctrl-btn" aria-label="Skip Fwd" disabled><div class="icon-skip-fwd"></div></button>
                 </div>
 
                 <div class="divider-v"></div>
 
-                <div class="volume-group" style="display: flex; align-items: center; gap: 5px;">
+                <div class="volume-group">
                   <button class="ctrl-btn" id="mute-btn" aria-label="Mute/Unmute">
                       <div class="icon-speaker" id="speaker-icon"></div>
                   </button>
@@ -95,17 +95,16 @@
                       <div class="volume-handle" id="vol-handle"></div>
                   </div>
 
-                  <span id="vol-label" style="font-family: 'Pixel', sans-serif; font-size: 10px; min-width: 25px; text-align: right;">
+                  <span id="vol-label">
                       100%
                   </span>
               </div>
 
             </div>
 
-            <div class="deco-bar-row">
-                <div class="deco-box">
-                    <div class="deco-arrow"></div>
-                </div>
+            <div class="status-bar">
+                <span id="status-state">No player</span>
+                <span id="status-time"></span>
             </div>
 
           </div>
@@ -114,16 +113,16 @@
             <div class="metadata-content">
                 <div class="meta-row">
                   <span class="meta-label">Show:</span>
-                  <span class="meta-val" id="meta-show">Tyler, The Creator - Lik</span>
+                  <span class="meta-val" id="meta-show">No playback</span>
                 </div>
                 <div class="meta-divider"></div>
                 <div class="meta-row">
-                  <span class="meta-label">Clip:</span>
-                  <span class="meta-val" id="meta-clip"></span>
+                  <span class="meta-label">Album:</span>
+                  <span class="meta-val" id="meta-album"></span>
                 </div>
                 <div class="meta-row">
                   <span class="meta-label">Author:</span>
-                  <span class="meta-val" id="meta-author">mellow mashups</span>
+                  <span class="meta-val" id="meta-author"></span>
                 </div>
                 <div class="meta-row">
                   <span class="meta-label">Copyright:</span>
@@ -131,12 +130,6 @@
                 </div>
                 <div class="meta-divider"></div>
                 <div class="meta-empty"></div>
-            </div>
-
-            <div class="scrollbar-gutter">
-                <div class="scroll-btn up"></div>
-                <div class="scroll-track"></div>
-                <div class="scroll-btn down"></div>
             </div>
           </div>
 

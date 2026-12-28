@@ -1,9 +1,317 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
+import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { openMenu, isMenuOpen, isMenuOpenFor, refreshOpenMenu, type MenuOption } from "./menu";
+import defaultArtwork from "./assets/default.png";
 
-let lastTitle: string | null = null;
-let lastArtwork: string | null = null;
+// Espejo en TypeScript de las estructuras que envía src-tauri/src/core/media.rs.
+interface PlayerInfo {
+  id: string;
+  name: string;
+}
+
+interface MediaMetadata {
+  title: string;
+  artist: string;
+  album: string | null;
+  artwork_url: string | null;
+  duration_ms: number | null;
+  position_ms: number | null;
+}
+
+interface MediaSession {
+  source_app: string;
+  state: string;
+  metadata: MediaMetadata | null;
+}
+
+interface MediaUpdate {
+  session: MediaSession | null;
+  players: PlayerInfo[];
+  selected: PlayerInfo | null;
+}
+
+// Último evento recibido y elección pendiente: mientras no coincida, los eventos
+// con la selección anterior se descartan para no volver un instante al viejo.
+let lastMediaUpdate: MediaUpdate = { session: null, players: [], selected: null };
+let pendingPlayerId: string | null | undefined;
+
+// --- Barra de estado ----------------------------------------------------------
+// Los elementos se cachean en DOMContentLoaded; los textos solo se reescriben
+// cuando cambian.
+let statusStateEl: HTMLElement | null = null;
+let statusTimeEl: HTMLElement | null = null;
+
+function setStatusState(text: string): void {
+  if (statusStateEl && statusStateEl.textContent !== text) {
+    statusStateEl.textContent = text;
+  }
+}
+
+function formatTime(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = String(totalSec % 60).padStart(2, "0");
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${s}`;
+  }
+  return `${m}:${s}`;
+}
+
+function setStatusTime(text: string): void {
+  if (statusTimeEl && statusTimeEl.textContent !== text) {
+    statusTimeEl.textContent = text;
+  }
+}
+
+// --- Inicio con Windows -------------------------------------------------------
+// El registro de Windows es la única fuente del estado: no se guarda ninguna copia.
+let autostartEnabled: boolean | null = null; // null: no se pudo leer
+let autostartBusy = false;
+
+async function refreshAutostart(): Promise<void> {
+  try {
+    autostartEnabled = await isEnabled();
+  } catch (err) {
+    console.error("[TS] Error leyendo el inicio con Windows:", err);
+    autostartEnabled = null;
+  }
+  refreshOpenMenu();
+}
+
+async function toggleAutostart(): Promise<void> {
+  if (autostartBusy || autostartEnabled === null) return;
+  autostartBusy = true;
+  try {
+    if (autostartEnabled) await disable();
+    else await enable();
+  } catch (err) {
+    console.error("[TS] Error cambiando el inicio con Windows:", err);
+  } finally {
+    autostartBusy = false;
+    await refreshAutostart(); // siempre se muestra lo que quedó en Windows
+  }
+}
+
+function optionsMenuOptions(): MenuOption[] {
+  // En dev el plugin no se consulta: registraría target\debug\media-widget.exe,
+  // que al arrancar Windows abre una ventana sin contenido.
+  if (import.meta.env.DEV) {
+    return [{ label: "Start with Windows (not in dev mode)", disabled: true }];
+  }
+  return [{
+    label: "Start with Windows",
+    toggle: true,
+    checked: autostartEnabled === true,
+    disabled: autostartEnabled === null || autostartBusy,
+    action: () => { void toggleAutostart(); },
+  }];
+}
+
+// --- Selector de reproductor -------------------------------------------------
+
+// Selección efectiva: la pendiente mientras Rust no confirme la nueva.
+function currentSelection(): PlayerInfo | null {
+  if (pendingPlayerId !== undefined) {
+    if (pendingPlayerId === null) return null;
+    const known =
+      lastMediaUpdate.players.find((p) => p.id === pendingPlayerId) ??
+      (lastMediaUpdate.selected?.id === pendingPlayerId ? lastMediaUpdate.selected : null);
+    return known ?? { id: pendingPlayerId, name: "Unknown player" };
+  }
+  return lastMediaUpdate.selected;
+}
+
+function isPlayerOpen(id: string): boolean {
+  return lastMediaUpdate.players.some((p) => p.id === id);
+}
+
+function renderPlayerButton(): void {
+  const el = document.getElementById("player-name");
+  if (!el) return;
+  const sel = currentSelection();
+  if (!sel) {
+    // Automático: con sesión se muestra qué app está sonando; sin ella, "No player".
+    const session = lastMediaUpdate.session;
+    if (session) {
+      const p = lastMediaUpdate.players.find((x) => x.id === session.source_app);
+      el.textContent = `Auto: ${p ? p.name : "Unknown player"}`;
+    } else {
+      el.textContent = "No player";
+    }
+    return;
+  }
+  el.textContent = isPlayerOpen(sel.id) ? sel.name : `${sel.name} (closed)`;
+}
+
+function playerMenuOptions(): MenuOption[] {
+  const sel = currentSelection();
+  const opts: MenuOption[] = [
+    { label: "Automatic", checked: sel === null, action: () => choosePlayer(null) },
+    { label: "", separator: true },
+  ];
+  const players = lastMediaUpdate.players;
+  if (players.length === 0) {
+    opts.push({ label: "No players open", disabled: true });
+  }
+  for (const p of players) {
+    opts.push({ label: p.name, checked: sel?.id === p.id, action: () => choosePlayer(p.id) });
+  }
+  // El elegido cerrado no está en la lista pero se ve marcado como tal.
+  if (sel && !isPlayerOpen(sel.id)) {
+    const closed = sel;
+    opts.push({ label: `${closed.name} (closed)`, checked: true, action: () => choosePlayer(closed.id) });
+  }
+  return opts;
+}
+
+function renderArrows(): void {
+  const cur = currentSelection()?.id ?? lastMediaUpdate.session?.source_app ?? null;
+  const others = lastMediaUpdate.players.filter((p) => p.id !== cur).length;
+  const prev = document.getElementById("player-prev") as HTMLButtonElement | null;
+  const next = document.getElementById("player-next") as HTMLButtonElement | null;
+  if (prev) prev.disabled = others === 0;
+  if (next) next.disabled = others === 0;
+}
+
+function renderPlayerChrome(): void {
+  renderPlayerButton();
+  renderArrows();
+  // Si la lista cambió con el menú de reproductores abierto, se actualiza sin cerrarlo.
+  refreshOpenMenu();
+}
+
+function choosePlayer(id: string | null): void {
+  pendingPlayerId = id;
+  renderPlayerChrome();
+  invoke("set_player", { id }).catch((err) => {
+    console.error("[TS] Error eligiendo reproductor:", err);
+    pendingPlayerId = undefined;
+    renderPlayerChrome();
+  });
+}
+
+function stepPlayer(dir: number): void {
+  const players = lastMediaUpdate.players;
+  if (players.length === 0) return;
+  const cur = currentSelection()?.id ?? lastMediaUpdate.session?.source_app ?? null;
+  let idx = players.findIndex((p) => p.id === cur);
+  if (idx < 0) idx = 0;
+  const target = players[(idx + dir + players.length) % players.length];
+  if (!target || target.id === cur) return;
+  choosePlayer(target.id);
+}
+
+// Cuadro de versión con el mismo lenguaje visual. Los textos se escriben con
+// textContent; la versión llega de Rust vía getVersion().
+let aboutOverlay: HTMLDivElement | null = null;
+
+function showAboutDialog(): void {
+  if (aboutOverlay) return;
+  const host = document.querySelector<HTMLElement>(".wmp-window");
+  if (!host) return;
+
+  const overlay = document.createElement("div");
+  overlay.className = "about-overlay";
+  const box = document.createElement("div");
+  box.className = "about-box";
+
+  const title = document.createElement("div");
+  title.className = "about-title";
+  title.textContent = "About Retro Media Player";
+
+  const body = document.createElement("div");
+  body.className = "about-body";
+  const nameLine = document.createElement("div");
+  nameLine.textContent = "Retro Media Player";
+  const versionLine = document.createElement("div");
+  versionLine.textContent = "Version...";
+  getVersion()
+    .then((v) => {
+      versionLine.textContent = `Version ${v}`;
+    })
+    .catch(() => {
+      versionLine.textContent = "Version unknown";
+    });
+  body.appendChild(nameLine);
+  body.appendChild(versionLine);
+
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "about-ok";
+  ok.textContent = "OK";
+
+  const close = () => {
+    overlay.remove();
+    aboutOverlay = null;
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  ok.addEventListener("click", close);
+
+  box.appendChild(title);
+  box.appendChild(body);
+  box.appendChild(ok);
+  overlay.appendChild(box);
+  host.appendChild(overlay);
+  aboutOverlay = overlay;
+  document.addEventListener("keydown", onKey, true);
+  ok.focus();
+}
+
+// Los siete botones de transporte se desactivan cuando no hay reproductor.
+// El de silencio queda fuera a propósito: el volumen del sistema siempre manda.
+const TRANSPORT_ARIA_LABELS = [
+  "Play",
+  "Pause",
+  "Stop",
+  "Skip Back",
+  "Rewind",
+  "Fast Forward",
+  "Skip Fwd",
+];
+
+function setTransportDisabled(disabled: boolean) {
+  for (const label of TRANSPORT_ARIA_LABELS) {
+    const btn = document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null;
+    if (btn) btn.disabled = disabled;
+  }
+}
+
+// Estado sin reproductor abierto: se aplica al arrancar y cuando Rust informa
+// session null (por ejemplo, al cerrar Spotify).
+function showNoPlayback() {
+  isPlaying = false;
+  durationMs = 0;
+  playbackOffset = 0;
+  lastTrackKey = null;
+  artworkAttempt++; // cancela las lecturas de portada en curso
+
+  setArtwork(null);
+
+  const showEl = document.getElementById("meta-show");
+  const authorEl = document.getElementById("meta-author");
+  const albumEl = document.getElementById("meta-album");
+  if (showEl) showEl.textContent = "No playback";
+  if (authorEl) authorEl.textContent = "";
+  if (albumEl) albumEl.textContent = "";
+  setStatusState("No player");
+  setStatusTime("");
+
+  // Volumen y silencio no se tocan: hablan con el sistema, no con el reproductor.
+  setTransportDisabled(true);
+}
+
+let lastTrackKey: string | null = null;
 let isPlaying = false;
 let durationMs = 0;
 let playbackStartTime = 0; 
@@ -12,7 +320,13 @@ let playbackOffset = 0;
 let isCommandPending = false;
 let isDraggingVolume = false;
 let isMuted = false;
-let savedVolume = 0.5;
+
+// Sincronización de volumen: los eventos volume-update se ignoran durante el
+// arrastre y hasta 300 ms después de soltar; luego se pide el estado real una vez.
+let volumeEventsSuppressedUntil = 0;
+let volumeInvokeInFlight = false;
+let pendingVolumeLevel: number | null = null;
+let volumeResyncTimer: number | null = null;
 
 window.addEventListener("DOMContentLoaded", async () => {
   const win = await getCurrentWindow();
@@ -34,25 +348,55 @@ window.addEventListener("DOMContentLoaded", async () => {
   const volLabel = document.getElementById("vol-label");
   const speakerIcon = document.getElementById("speaker-icon");
 
-    const updateVolumeUI = (percent: number) => {
-        const p = Math.max(0, Math.min(1, percent));
-        
-        if (volFill) volFill.style.width = `${p * 100}%`;
-        if (volHandle) volHandle.style.left = `${p * 100}%`;
+    const applyVolumeState = (state: { level: number; muted: boolean }) => {
+        isMuted = state.muted;
+        const p = Math.max(0, Math.min(1, state.level));
 
-        if (volLabel) {
-            if (p === 0 && isMuted) {
+        if (state.muted) {
+            if (volFill) volFill.style.width = "0%";
+            if (volHandle) volHandle.style.left = "0px";
+            if (volLabel) {
                 volLabel.textContent = "MUTE";
-                volLabel.style.color = "#ff5555"; 
-            } else {
-                volLabel.textContent = `${Math.round(p * 100)}%`;
-                volLabel.style.color = ""; 
+                volLabel.style.color = "#ff5555";
             }
+            if (speakerIcon) speakerIcon.style.opacity = "0.3";
+            return;
         }
 
+        if (volFill) volFill.style.width = `${p * 100}%`;
+        if (volHandle) volHandle.style.left = `${p * 100}%`;
+        if (volLabel) {
+            volLabel.textContent = `${Math.round(p * 100)}%`;
+            volLabel.style.color = "";
+        }
         if (speakerIcon) {
             speakerIcon.style.opacity = (p === 0) ? "0.3" : "1";
         }
+    };
+
+    // Envía un solo set_volume a la vez: los comandos son asíncronos y podrían
+    // terminar en desorden. Si llegan más movimientos con uno pendiente, se guarda
+    // solo el último nivel y se envía al terminar.
+    const sendVolume = (level: number) => {
+        pendingVolumeLevel = level;
+        if (volumeInvokeInFlight) return;
+        volumeInvokeInFlight = true;
+
+        const pump = () => {
+            const next = pendingVolumeLevel;
+            pendingVolumeLevel = null;
+            if (next === null) {
+                volumeInvokeInFlight = false;
+                return;
+            }
+            invoke('set_volume', { level: next })
+                .catch(err => console.error("[TS] Error volumen:", err))
+                .finally(() => {
+                    if (pendingVolumeLevel === null) volumeInvokeInFlight = false;
+                    else pump();
+                });
+        };
+        pump();
     };
 
     if (volContainer) {
@@ -60,19 +404,18 @@ window.addEventListener("DOMContentLoaded", async () => {
             const rect = volContainer.getBoundingClientRect();
             const clickX = Math.max(0, e.clientX - rect.left);
             const percent = Math.min(1, clickX / rect.width);
-            
-            if (isMuted && percent > 0) {
-                isMuted = false;
-            }
-            if (!isMuted) {
-                savedVolume = percent;
-            }
 
-            updateVolumeUI(percent); 
-            invoke('set_volume', { level: percent }).catch(err => console.error("[TS] Error volumen:", err));
+            // Mover el control del widget siempre se escucha: Rust quita el silencio.
+            applyVolumeState({ level: percent, muted: false });
+            sendVolume(percent);
         };
 
         volContainer.addEventListener('mousedown', (e) => {
+            // Un arrastre nuevo cancela la relectura pendiente del anterior.
+            if (volumeResyncTimer !== null) {
+                clearTimeout(volumeResyncTimer);
+                volumeResyncTimer = null;
+            }
             isDraggingVolume = true;
             handleVolChange(e);
         });
@@ -82,48 +425,53 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
 
         window.addEventListener('mouseup', () => {
+            if (!isDraggingVolume) return;
             isDraggingVolume = false;
+            volumeEventsSuppressedUntil = Date.now() + 300;
+            // Pasados 300 ms, se pide el estado real por si se ignoró un cambio externo.
+            // Si para entonces hay otro arrastre en curso, la relectura se descarta.
+            volumeResyncTimer = window.setTimeout(async () => {
+                volumeResyncTimer = null;
+                if (isDraggingVolume) return;
+                try {
+                    const state = await invoke('get_volume_state') as { level: number; muted: boolean };
+                    if (isDraggingVolume) return; // otro arrastre empezó mientras se leía
+                    applyVolumeState(state);
+                } catch (err) {
+                    console.error("[TS] Error releyendo volumen:", err);
+                }
+            }, 300);
         });
     }
 
     if (muteBtn) {
         muteBtn.addEventListener('click', async (e) => {
             e.preventDefault();
-            console.log("[TS] ¡Boton Mute clickeado!"); 
-            
             try {
-                const currentVol = await invoke('get_volume') as number;
-                console.log("[TS] Volumen actual leído de Rust:", currentVol); 
-
-                if (currentVol > 0) {
-                    savedVolume = currentVol; 
-                    isMuted = true;
-                    updateVolumeUI(0);
-                    await invoke('set_volume', { level: 0.0 });
-                    console.log("[TS] Orden de MUTE enviada");
-                } else {
-                    isMuted = false;
-                    const restoreVol = savedVolume > 0 ? savedVolume : 0.5; 
-                    updateVolumeUI(restoreVol);
-                    await invoke('set_volume', { level: restoreVol });
-                    console.log("[TS] Orden de DES-MUTE enviada al volumen:", restoreVol);
-                }
+                // Invierte el silencio real de Windows; el nivel anterior lo
+                // conserva el sistema, así que no hay que guardarlo aquí.
+                await invoke('set_mute', { muted: !isMuted });
             } catch (err) {
-                console.error("[TS] Error fatal en Mute:", err); 
+                console.error("[TS] Error en Mute:", err);
             }
         });
     } else {
         console.error("[TS] ERROR: No se encontró el botón mute-btn en el DOM al cargar la app.");
     }
 
-    invoke('get_volume')
-        .then((vol: any) => {
-            if (typeof vol === 'number') {
-                savedVolume = vol;
-                if (vol === 0) isMuted = true;
-                updateVolumeUI(vol);
-            }
-        })
+    // El listener se registra antes de pedir el estado inicial para no perder cambios.
+    try {
+        await listen("volume-update", (event: any) => {
+            if (isDraggingVolume) return;
+            if (Date.now() < volumeEventsSuppressedUntil) return;
+            applyVolumeState(event.payload);
+        });
+    } catch (err) {
+        console.error("[TS] Error al iniciar el listener de volumen:", err);
+    }
+
+    invoke('get_volume_state')
+        .then((state: any) => applyVolumeState(state))
         .catch(err => console.error("[TS] Error leyendo vol inicial:", err));
 
   minimizeBtn?.addEventListener("click", async (e) => {
@@ -136,10 +484,101 @@ window.addEventListener("DOMContentLoaded", async () => {
     await win.close();
   });
 
-    listen("media-update", (event: any) => {
-        handleMediaUpdate(event.payload);
+  // --- Menús de la barra y selector de reproductor ---
+  const fileAnchor = document.getElementById("menu-file");
+  const playerAnchor = document.getElementById("menu-player");
+  const helpAnchor = document.getElementById("menu-help");
+  const playerBtn = document.getElementById("player-btn");
+  const prevPlayerBtn = document.getElementById("player-prev");
+  const nextPlayerBtn = document.getElementById("player-next");
+
+  const menuSpecs: { anchor: HTMLElement; accel: string; options: () => MenuOption[] }[] = [];
+  if (fileAnchor) {
+    menuSpecs.push({
+      anchor: fileAnchor,
+      accel: "f",
+      options: () => [
+        { label: "Minimize", action: () => { win.minimize().catch(() => undefined); } },
+        { label: "", separator: true },
+        { label: "Exit", action: () => { win.close().catch(() => undefined); } },
+      ],
+    });
+  }
+  if (playerAnchor) {
+    menuSpecs.push({ anchor: playerAnchor, accel: "p", options: playerMenuOptions });
+  }
+  const optionsAnchor = document.getElementById("menu-options");
+  if (optionsAnchor) {
+    menuSpecs.push({ anchor: optionsAnchor, accel: "o", options: optionsMenuOptions });
+  }
+  if (helpAnchor) {
+    menuSpecs.push({
+      anchor: helpAnchor,
+      accel: "h",
+      options: () => [{ label: "About Retro Media Player", action: showAboutDialog }],
+    });
+  }
+
+  for (const spec of menuSpecs) {
+    spec.anchor.addEventListener("click", () => openMenu(spec.anchor, spec.options));
+    // Con un menú de la barra abierto, pasar sobre otro cambia a ese.
+    spec.anchor.addEventListener("mouseenter", () => {
+      if (isMenuOpen() && !isMenuOpenFor(spec.anchor)) {
+        openMenu(spec.anchor, spec.options);
+      }
+    });
+  }
+
+  playerBtn?.addEventListener("click", () => {
+    if (playerBtn) openMenu(playerBtn, playerMenuOptions);
+  });
+  prevPlayerBtn?.addEventListener("click", () => stepPlayer(-1));
+  nextPlayerBtn?.addEventListener("click", () => stepPlayer(1));
+
+  // Alt+F, Alt+P, Alt+O y Alt+H, como indican las letras subrayadas.
+  document.addEventListener("keydown", (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const spec = menuSpecs.find((m) => m.accel === e.key.toLowerCase());
+    if (spec) {
+      e.preventDefault();
+      openMenu(spec.anchor, spec.options);
+    }
+  });
+
+  // Fuera de dev, el estado se lee al cargar y cada vez que la ventana recupera el
+  // foco, para reflejar cambios hechos desde el Administrador de tareas.
+  if (!import.meta.env.DEV) {
+    void refreshAutostart();
+    window.addEventListener("focus", () => {
+      void refreshAutostart();
+    });
+  }
+
+  renderPlayerChrome();
+
+    listen<MediaUpdate>("media-update", (event) => {
+        const update = event.payload;
+        // Un evento ya emitido puede traer la elección anterior: se ignora hasta
+        // que llegue uno que coincida con la pendiente.
+        if (pendingPlayerId !== undefined) {
+            const arrived = update.selected ? update.selected.id : null;
+            if (arrived !== pendingPlayerId) return;
+            pendingPlayerId = undefined;
+        }
+        lastMediaUpdate = update;
+        // Menú, botón y flechas se actualizan en cada evento, antes del corte
+        // por isCommandPending que hace handleMediaUpdate.
+        renderPlayerChrome();
+        handleMediaUpdate(update.session);
     }).catch(err => console.error("[TS] Error al iniciar el listener:", err)); 
-        
+
+    // El HTML apunta a /src/assets/default.png, ruta que no existe en la versión
+    // compilada (Vite agrega hash al nombre). Se fija desde el módulo importado.
+    setArtwork(null);
+
+    statusStateEl = document.getElementById("status-state");
+    statusTimeEl = document.getElementById("status-time");
+
     requestAnimationFrame(animateSeek);
 
     if (playBtn) {
@@ -147,8 +586,10 @@ window.addEventListener("DOMContentLoaded", async () => {
                 e.preventDefault(); 
                 if (isCommandPending) return;
                 isCommandPending = true;
-                isPlaying = true; 
-                playbackStartTime = Date.now(); 
+                if (!isPlaying) {
+                    isPlaying = true; 
+                    playbackStartTime = Date.now(); 
+                }
 
                 invoke('play_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
                 
@@ -161,8 +602,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             e.preventDefault();
             if (isCommandPending) return;
             isCommandPending = true;
-            isPlaying = false;
-            playbackOffset += (Date.now() - playbackStartTime); 
+            if (isPlaying) {
+                isPlaying = false;
+                playbackOffset += (Date.now() - playbackStartTime);
+            }
 
             invoke('pause_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
             setTimeout(() => { isCommandPending = false; }, 500); 
@@ -175,10 +618,12 @@ window.addEventListener("DOMContentLoaded", async () => {
             e.preventDefault();
             if (isCommandPending) return;
             isCommandPending = true;
+            // Stop: pausa y vuelve al inicio (stop_media hace ambas en Rust).
             isPlaying = false;
-            playbackOffset += (Date.now() - playbackStartTime);
+            playbackOffset = 0;
+            playbackStartTime = Date.now();
 
-            invoke('pause_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
+            invoke('stop_media').catch(err => console.error("[TS ERROR] Fallo IPC:", err));
             setTimeout(() => { isCommandPending = false; }, 500); 
 
         });
@@ -263,17 +708,34 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 });
 
-async function handleMediaUpdate(state: any) {
+async function handleMediaUpdate(state: MediaSession | null) {
   if (isCommandPending) return;
 
   try {
-    if (!state || !state.metadata) return;
+    if (!state || !state.metadata) {
+      showNoPlayback();
+      return;
+    }
+
+    // Puede volver la misma canción de antes (se reabrió el reproductor): los
+    // botones se activan y los campos se repintan en cada sesión válida.
+    setTransportDisabled(false);
 
     const metadata = state.metadata;
     const wasPlaying = isPlaying;
-    
+
     isPlaying = state.state === "Playing";
-    
+
+    // La duración puede llegar como 0 al cambiar de título y completarse después,
+    // así que se relee en cada actualización, no solo al cambiar la canción.
+    durationMs = metadata.duration_ms || 0;
+    setStatusState(state.state);
+
+    // source_app forma parte de la clave: cambiar de reproductor renueva la
+    // portada aunque sea la misma canción.
+    const trackKey = `${state.source_app}|${metadata.title ?? ""}|${metadata.artist ?? ""}|${metadata.album ?? ""}`;
+    const trackChanged = trackKey !== lastTrackKey;
+
     let expectedPosition = playbackOffset;
     if (wasPlaying) {
       expectedPosition += (Date.now() - playbackStartTime);
@@ -282,19 +744,23 @@ async function handleMediaUpdate(state: any) {
     const currentRealPosition = metadata.position_ms || 0;
     const diff = Math.abs(currentRealPosition - expectedPosition);
 
-    if (diff > 1500 || isPlaying !== wasPlaying || metadata.title !== lastTitle) {
+    // El dato de Rust ya es la posición estimada al instante actual, así que una
+    // diferencia pequeña es ruido: solo se resincroniza al cambiar de canción, de
+    // estado de reproducción o cuando la desviación supera los 500 ms.
+    if (diff > 500 || isPlaying !== wasPlaying || trackChanged) {
       playbackOffset = currentRealPosition;
       playbackStartTime = Date.now();
     }
 
-    if (metadata.title && metadata.title !== lastTitle) {
-      lastTitle = metadata.title;
-      durationMs = metadata.duration_ms || 0;
-      await loadArtwork(); // Mantenemos el artwork bajo demanda para no saturar la red local
+    if (trackChanged) {
+      lastTrackKey = trackKey;
+      // No se espera a los reintentos: handleMediaUpdate debe seguir pintando.
+      void refreshArtwork(trackKey);
     }
 
     const showEl = document.getElementById("meta-show");
     const authorEl = document.getElementById("meta-author");
+    const albumEl = document.getElementById("meta-album");
 
     if (showEl && showEl.textContent !== metadata.title) {
       showEl.textContent = metadata.title || "";
@@ -302,6 +768,11 @@ async function handleMediaUpdate(state: any) {
 
     if (authorEl && authorEl.textContent !== metadata.artist) {
       authorEl.textContent = metadata.artist || "";
+    }
+
+    // Rust ya envía el álbum; si la canción nueva no lo informa, se vacía.
+    if (albumEl && albumEl.textContent !== (metadata.album || "")) {
+      albumEl.textContent = metadata.album || "";
     }
   } catch (err) {
     console.error("Update error:", err);
@@ -313,39 +784,88 @@ function animateSeek() {
   const thumb = document.querySelector(".seek-thumb") as HTMLElement | null;
   const fill = document.querySelector(".seek-fill") as HTMLElement | null;
 
-  if (track && thumb && fill && durationMs > 0) {
-    let currentPosition = playbackOffset;
+  if (track && thumb && fill) {
+    if (durationMs > 0) {
+      let currentPosition = playbackOffset;
 
-    if (isPlaying) {
-      currentPosition += (Date.now() - playbackStartTime);
+      if (isPlaying) {
+        currentPosition += (Date.now() - playbackStartTime);
+      }
+      currentPosition = Math.min(Math.max(currentPosition, 0), durationMs);
+
+      const percent = currentPosition / durationMs;
+      const maxWidth = track.clientWidth - thumb.clientWidth;
+      const offset = maxWidth * percent;
+
+      thumb.style.left = `${offset}px`;
+      fill.style.width = `${percent * 100}%`;
+      // La barra de estado usa la misma posición calculada aquí.
+      setStatusTime(`${formatTime(currentPosition)} / ${formatTime(durationMs)}`);
+    } else {
+      // Sin duración conocida la barra no debe conservar el progreso anterior.
+      thumb.style.left = "0px";
+      fill.style.width = "0%";
+      setStatusTime("");
     }
-
-    const percent = Math.min(Math.max(currentPosition / durationMs, 0), 1);
-    const maxWidth = track.clientWidth - thumb.clientWidth;
-    const offset = maxWidth * percent;
-
-    thumb.style.left = `${offset}px`;
-    fill.style.width = `${percent * 100}%`;
   }
 
   requestAnimationFrame(animateSeek);
 }
 
-async function loadArtwork() {
-  try {
-    const artwork: string | null = await invoke("get_artwork_only");
-    const img = document.getElementById("track-image") as HTMLImageElement | null;
-    if (!img) return;
+// A cada canción le corresponden cuatro lecturas, a 0, 500, 1500 y 3000 ms del
+// cambio: Windows a veces entrega la portada con retraso. No se termina al
+// encontrar la primera: se muestra siempre la última recibida, para que un dato
+// atrasado de la canción anterior no gane cuando se cambia rápido de canción.
+let artworkAttempt = 0;
 
-    if (artwork && artwork !== lastArtwork) {
-      img.src = artwork;
-      lastArtwork = artwork;
-    } else if (!artwork) {
-      img.src = "/assets/default.png";
-      lastArtwork = null;
+// Portada y fondo desenfocado cambian siempre juntos. Con null se muestra la
+// imagen por defecto, que llena el marco y no necesita fondo.
+function setArtwork(src: string | null) {
+  const img = document.getElementById("track-image") as HTMLImageElement | null;
+  const bg = document.getElementById("track-image-bg") as HTMLImageElement | null;
+  if (img) {
+    img.src = src ?? defaultArtwork;
+    img.classList.toggle("is-default", src === null);
+  }
+  if (bg) {
+    if (src) bg.src = src;
+    else bg.removeAttribute("src");
+    bg.hidden = src === null;
+  }
+}
+
+async function refreshArtwork(trackKey: string) {
+  const attempt = ++artworkAttempt;
+
+  const canceled = () => attempt !== artworkAttempt || trackKey !== lastTrackKey;
+  const started = Date.now();
+  let gotArtwork = false;
+
+  for (const target of [0, 500, 1500, 3000]) {
+    const wait = target - (Date.now() - started);
+    if (wait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (canceled()) return;
     }
-  } catch (e) {
-    console.error("Artwork load error:", e);
+
+    let artwork: string | null = null;
+    try {
+      artwork = await invoke("get_artwork_only");
+    } catch (e) {
+      console.error("Artwork load error:", e);
+    }
+    // La clave se compara DESPUÉS de cada await: una respuesta tardía no debe
+    // sustituir la portada de la canción nueva.
+    if (canceled()) return;
+
+    if (artwork) {
+      // Última portada recibida hasta ahora: es la que queda visible.
+      setArtwork(artwork);
+      gotArtwork = true;
+    } else if (!gotArtwork) {
+      // Sin portada todavía para esta canción: imagen por defecto, y se sigue intentando.
+      setArtwork(null);
+    }
   }
 }
 
