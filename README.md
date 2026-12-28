@@ -12,11 +12,21 @@ El widget ofrece un control total sobre las sesiones de medios activas en el sis
 - **Play / Pause / Stop**: Control básico de reproducción.
 - **Skip Back / Forward**: Salta a la pista anterior o siguiente.
 - **Rewind / Fast Forward**: Retrocede o adelanta la pista actual.
-- **Seek Bar**: Barra de progreso interactiva para desplazarse a cualquier punto de la canción.
+- **Seek Bar**: Barra de progreso interactiva: haz clic o arrastra para ir a cualquier punto de la canción.
 
 ### 🔊 Volumen
 - **Slider de Volumen**: Ajuste preciso del volumen del sistema.
 - **Mute / Unmute**: Botón de silencio rápido con indicador visual.
+
+### ⌨️ Atajos (con la ventana activa)
+- **Espacio**: Reproducir o pausar.
+- **Flecha izquierda / derecha**: Retroceder o adelantar 10 segundos.
+- **Rueda del ratón**: Subir o bajar el volumen.
+
+### 🗔 Bandeja del sistema
+- **Icono en la bandeja**: Clic izquierdo para mostrar el widget; clic derecho para Show, Play/Pause, Next y Exit.
+- **Options > Close button hides to tray**: Hace que la X oculte el widget en la bandeja en lugar de cerrarlo.
+- **Una sola ventana**: Abrir la aplicación de nuevo muestra la que ya está en ejecución.
 
 ### 📝 Metadatos y Vistas
 - **Visualización de Arte**: Muestra la carátula del álbum o una imagen por defecto.
@@ -37,7 +47,7 @@ Aquí puedes ver cómo luce el widget controlando diferentes aplicaciones:
 Puedes descargar el archivo de instalación que se encuentra en la carpeta de ejecutables.
 
 ```
-Ejecutable\Retro Media Player_0.2.0.exe
+Ejecutable\Retro Media Player_0.3.0.exe
 ```
 
 La última pantalla del instalador permite elegir si la aplicación inicia con Windows. Después puedes cambiarlo en **Options > Start with Windows**.
