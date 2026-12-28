@@ -4,7 +4,10 @@ mod core;
 use adapters::windows::{set_selected_player, WindowsAdapter};
 use adapters::MediaAdapter;
 use core::media::{MediaSession, VolumeState};
-use tauri::Emitter;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
@@ -99,15 +102,123 @@ async fn set_player(id: Option<String>) {
     set_selected_player(id);
 }
 
+const TRAY_ID: &str = "main";
+
+/// `true` si cerrar la ventana la oculta en la bandeja. La interfaz guarda la
+/// preferencia y la envía al cargar.
+static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn set_close_to_tray(enabled: bool) {
+    CLOSE_TO_TRAY.store(enabled, Ordering::Relaxed);
+}
+
+/// Cierra la aplicación de verdad, aunque la X esté configurada para ocultarla.
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Ejecuta un comando de medios fuera del hilo principal: las llamadas a Windows
+/// esperan la respuesta del reproductor y bloquearían la ventana.
+fn run_media_command(command: fn(&WindowsAdapter) -> Result<(), String>) {
+    std::thread::spawn(move || {
+        if let Err(err) = command(&WindowsAdapter) {
+            eprintln!("[tray] {err}");
+        }
+    });
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+    let play_pause = MenuItem::with_id(app, "play-pause", "Play/Pause", true, None::<&str>)?;
+    let next = MenuItem::with_id(app, "next", "Next", true, None::<&str>)?;
+    let exit = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show,
+            &PredefinedMenuItem::separator(app)?,
+            &play_pause,
+            &next,
+            &PredefinedMenuItem::separator(app)?,
+            &exit,
+        ],
+    )?;
+
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Retro Media Player")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "play-pause" => run_media_command(WindowsAdapter::toggle_play_pause),
+            "next" => run_media_command(WindowsAdapter::next),
+            "exit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // El modo dev usa su propio identificador: así se puede abrir aunque la versión
+    // instalada ya esté en ejecución, y no comparte sus preferencias.
+    if cfg!(debug_assertions) {
+        context.config_mut().identifier.push_str(".dev");
+    }
+
     tauri::Builder::default()
+        // Debe ser el primer plugin: abrir la app otra vez muestra la ventana que
+        // ya existe y termina el segundo proceso.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![]),
         ))
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // Sin icono en la bandeja no habría forma visible de recuperarla.
+                if CLOSE_TO_TRAY.load(Ordering::Relaxed)
+                    && window.app_handle().tray_by_id(TRAY_ID).is_some()
+                    && window.hide().is_ok()
+                {
+                    api.prevent_close();
+                }
+            }
+        })
         .setup(|app| {
+            // Un fallo de la bandeja no impide usar el widget.
+            if let Err(err) = build_tray(app.handle()) {
+                eprintln!("[tray] No se pudo crear el icono: {err}");
+            }
+
             let app_handle = app.handle().clone();
 
             std::thread::spawn(move || {
@@ -195,8 +306,10 @@ pub fn run() {
             set_volume,
             get_volume_state,
             set_mute,
-            set_player
+            set_player,
+            set_close_to_tray,
+            quit_app
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

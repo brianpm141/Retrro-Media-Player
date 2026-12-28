@@ -96,19 +96,43 @@ async function toggleAutostart(): Promise<void> {
   }
 }
 
+// --- Cerrar a la bandeja -------------------------------------------------------
+// La preferencia se guarda aquí; Rust la recibe al cargar y en cada cambio.
+const CLOSE_TO_TRAY_KEY = "close-to-tray";
+let closeToTray = localStorage.getItem(CLOSE_TO_TRAY_KEY) === "true";
+
+async function applyCloseToTray(enabled: boolean): Promise<void> {
+  try {
+    await invoke("set_close_to_tray", { enabled });
+    closeToTray = enabled;
+    localStorage.setItem(CLOSE_TO_TRAY_KEY, String(enabled));
+  } catch (err) {
+    console.error("[TS] Error cambiando el cierre a la bandeja:", err);
+  }
+}
+
 function optionsMenuOptions(): MenuOption[] {
+  return [autostartOption(), {
+    label: "Close button hides to tray",
+    toggle: true,
+    checked: closeToTray,
+    action: () => { void applyCloseToTray(!closeToTray); },
+  }];
+}
+
+function autostartOption(): MenuOption {
   // En dev el plugin no se consulta: registraría target\debug\media-widget.exe,
   // que al arrancar Windows abre una ventana sin contenido.
   if (import.meta.env.DEV) {
-    return [{ label: "Start with Windows (not in dev mode)", disabled: true }];
+    return { label: "Start with Windows (not in dev mode)", disabled: true };
   }
-  return [{
+  return {
     label: "Start with Windows",
     toggle: true,
     checked: autostartEnabled === true,
     disabled: autostartEnabled === null || autostartBusy,
     action: () => { void toggleAutostart(); },
-  }];
+  };
 }
 
 // --- Selector de reproductor -------------------------------------------------
@@ -327,6 +351,16 @@ let volumeEventsSuppressedUntil = 0;
 let volumeInvokeInFlight = false;
 let pendingVolumeLevel: number | null = null;
 let volumeResyncTimer: number | null = null;
+let volumeLevel = 0; // último nivel mostrado, de 0 a 1
+
+// Arrastre de la barra de duración: mientras dura, la barra muestra esta posición
+// y las actualizaciones del reproductor siguen llegando por debajo.
+let seekDrag: { positionMs: number; trackKey: string | null } | null = null;
+let seekTimer: number | null = null;
+let seekReleaseTimer: number | null = null;
+
+const SEEK_STEP_MS = 10_000; // igual que los botones Rewind y Fast Forward
+const VOLUME_STEP = 0.05; // por cada paso de la rueda
 
 window.addEventListener("DOMContentLoaded", async () => {
   const win = await getCurrentWindow();
@@ -351,6 +385,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const applyVolumeState = (state: { level: number; muted: boolean }) => {
         isMuted = state.muted;
         const p = Math.max(0, Math.min(1, state.level));
+        volumeLevel = p;
 
         if (state.muted) {
             if (volFill) volFill.style.width = "0%";
@@ -399,6 +434,49 @@ window.addEventListener("DOMContentLoaded", async () => {
         pump();
     };
 
+    // Tras un cambio hecho aquí se ignoran los eventos durante 300 ms y luego se pide
+    // el estado real, por si se perdió un cambio externo. Si para entonces hay un
+    // arrastre en curso, la relectura se descarta.
+    const cancelVolumeResync = () => {
+        if (volumeResyncTimer !== null) clearTimeout(volumeResyncTimer);
+        volumeResyncTimer = null;
+    };
+
+    const scheduleVolumeResync = () => {
+        cancelVolumeResync();
+        volumeEventsSuppressedUntil = Date.now() + 300;
+        volumeResyncTimer = window.setTimeout(async () => {
+            volumeResyncTimer = null;
+            if (isDraggingVolume) return;
+            try {
+                const state = await invoke('get_volume_state') as { level: number; muted: boolean };
+                // Otro cambio empezó mientras se leía: su propia relectura manda.
+                if (isDraggingVolume || volumeResyncTimer !== null) return;
+                applyVolumeState(state);
+            } catch (err) {
+                console.error("[TS] Error releyendo volumen:", err);
+            }
+        }, 300);
+    };
+
+    // Rueda del ratón sobre el widget. Los touchpads envían muchos avances pequeños:
+    // se acumulan hasta completar un paso.
+    let wheelDelta = 0;
+    window.addEventListener('wheel', (e) => {
+        if (e.ctrlKey || isDraggingVolume || isMenuOpen() || aboutOverlay) return;
+        if (Math.sign(e.deltaY) !== Math.sign(wheelDelta)) wheelDelta = 0;
+        wheelDelta += e.deltaY;
+        const steps = Math.trunc(wheelDelta / 100);
+        if (steps === 0) return;
+        wheelDelta -= steps * 100;
+        if (isMuted && steps > 0) return; // bajar el volumen no quita el silencio
+
+        const level = Math.max(0, Math.min(1, volumeLevel - steps * VOLUME_STEP));
+        applyVolumeState({ level, muted: false });
+        sendVolume(level);
+        scheduleVolumeResync();
+    }, { passive: true });
+
     if (volContainer) {
         const handleVolChange = (e: MouseEvent) => {
             const rect = volContainer.getBoundingClientRect();
@@ -412,10 +490,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         volContainer.addEventListener('mousedown', (e) => {
             // Un arrastre nuevo cancela la relectura pendiente del anterior.
-            if (volumeResyncTimer !== null) {
-                clearTimeout(volumeResyncTimer);
-                volumeResyncTimer = null;
-            }
+            cancelVolumeResync();
             isDraggingVolume = true;
             handleVolChange(e);
         });
@@ -427,20 +502,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         window.addEventListener('mouseup', () => {
             if (!isDraggingVolume) return;
             isDraggingVolume = false;
-            volumeEventsSuppressedUntil = Date.now() + 300;
-            // Pasados 300 ms, se pide el estado real por si se ignoró un cambio externo.
-            // Si para entonces hay otro arrastre en curso, la relectura se descarta.
-            volumeResyncTimer = window.setTimeout(async () => {
-                volumeResyncTimer = null;
-                if (isDraggingVolume) return;
-                try {
-                    const state = await invoke('get_volume_state') as { level: number; muted: boolean };
-                    if (isDraggingVolume) return; // otro arrastre empezó mientras se leía
-                    applyVolumeState(state);
-                } catch (err) {
-                    console.error("[TS] Error releyendo volumen:", err);
-                }
-            }, 300);
+            scheduleVolumeResync();
         });
     }
 
@@ -500,7 +562,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       options: () => [
         { label: "Minimize", action: () => { win.minimize().catch(() => undefined); } },
         { label: "", separator: true },
-        { label: "Exit", action: () => { win.close().catch(() => undefined); } },
+        { label: "Exit", action: () => { invoke("quit_app").catch((err) => console.error("[TS] Error al salir:", err)); } },
       ],
     });
   }
@@ -553,6 +615,8 @@ window.addEventListener("DOMContentLoaded", async () => {
       void refreshAutostart();
     });
   }
+
+  if (closeToTray) void applyCloseToTray(true);
 
   renderPlayerChrome();
 
@@ -676,37 +740,93 @@ window.addEventListener("DOMContentLoaded", async () => {
 
 
     const seekTrack = document.querySelector(".seek-track") as HTMLElement | null;
-    let seekTimeout: number | null = null; 
 
     if (seekTrack) {
-        seekTrack.addEventListener('click', (e) => {
-            if (durationMs <= 0) return;
-
+        const positionAt = (clientX: number): number => {
             const rect = seekTrack.getBoundingClientRect();
-            const clickX = Math.max(0, e.clientX - rect.left); 
-            const percent = Math.min(1, clickX / rect.width);
-            const newPositionMs = Math.floor(percent * durationMs);
+            const thumbWidth = seekTrack.querySelector<HTMLElement>(".seek-thumb")?.offsetWidth ?? 0;
+            // El control queda centrado bajo el puntero, igual que lo dibuja animateSeek.
+            const percent = (clientX - rect.left - thumbWidth / 2) / (rect.width - thumbWidth);
+            return Math.floor(Math.min(1, Math.max(0, percent)) * durationMs);
+        };
 
-            playbackOffset = newPositionMs;
-            playbackStartTime = Date.now();
+        const endDrag = () => {
+            seekDrag = null;
+            seekTrack.classList.remove("is-dragging");
+        };
 
-            if (seekTimeout) clearTimeout(seekTimeout);
-
-            isCommandPending = true;
-
-            seekTimeout = window.setTimeout(() => {
-                invoke('seek_media', { positionMs: newPositionMs })
-                    .then(() => {
-                    setTimeout(() => { isCommandPending = false; }, 500); 
-                    })
-                    .catch(err => {
-                        console.error("[TS ERROR] Fallo IPC (Seek):", err);
-                        isCommandPending = false; 
-                    });
-            }, 300);
+        seekTrack.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || durationMs <= 0) return;
+            // La captura mantiene el arrastre aunque el puntero salga de la ventana.
+            seekTrack.setPointerCapture(e.pointerId);
+            seekTrack.classList.add("is-dragging");
+            seekDrag = { positionMs: positionAt(e.clientX), trackKey: lastTrackKey };
         });
+
+        seekTrack.addEventListener("pointermove", (e) => {
+            if (seekDrag) seekDrag.positionMs = positionAt(e.clientX);
+        });
+
+        seekTrack.addEventListener("pointerup", (e) => {
+            if (!seekDrag) return;
+            const sameTrack = seekDrag.trackKey === lastTrackKey;
+            const target = positionAt(e.clientX);
+            endDrag();
+            // Si la canción cambió durante el arrastre, la posición ya no le corresponde.
+            if (sameTrack && durationMs > 0) requestSeek(target);
+        });
+
+        seekTrack.addEventListener("pointercancel", endDrag);
     }
+
+    // Atajos con la ventana activa. Con un menú o el cuadro About abiertos, las
+    // teclas son suyas.
+    document.addEventListener("keydown", (e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (isMenuOpen() || aboutOverlay) return;
+
+        if (e.key === " ") {
+            // Evita que Espacio pulse además el último botón usado con el ratón.
+            e.preventDefault();
+            if (!e.repeat) (isPlaying ? pauseBtn : playBtn)?.click();
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            if (durationMs <= 0 || seekDrag) return;
+            const step = e.key === "ArrowLeft" ? -SEEK_STEP_MS : SEEK_STEP_MS;
+            requestSeek(Math.min(durationMs, Math.max(0, currentPositionMs() + step)));
+        }
+    });
 });
+
+// Posición estimada en este instante, sin contar un arrastre en curso.
+function currentPositionMs(): number {
+  const elapsed = isPlaying ? Date.now() - playbackStartTime : 0;
+  return Math.min(Math.max(playbackOffset + elapsed, 0), durationMs);
+}
+
+// Muestra la posición nueva al momento y la envía 300 ms después de la última
+// petición, para que varias pulsaciones seguidas de las flechas se sumen en una.
+function requestSeek(positionMs: number): void {
+  playbackOffset = positionMs;
+  playbackStartTime = Date.now();
+
+  if (seekTimer !== null) clearTimeout(seekTimer);
+  if (seekReleaseTimer !== null) clearTimeout(seekReleaseTimer);
+  isCommandPending = true;
+
+  seekTimer = window.setTimeout(() => {
+    seekTimer = null;
+    invoke("seek_media", { positionMs: Math.floor(positionMs) })
+      .catch((err) => console.error("[TS ERROR] Fallo IPC (Seek):", err))
+      .finally(() => {
+        if (seekTimer !== null) return; // ya hay otra petición en espera
+        seekReleaseTimer = window.setTimeout(() => {
+          seekReleaseTimer = null;
+          isCommandPending = false;
+        }, 500);
+      });
+  }, 300);
+}
 
 async function handleMediaUpdate(state: MediaSession | null) {
   if (isCommandPending) return;
@@ -786,12 +906,9 @@ function animateSeek() {
 
   if (track && thumb && fill) {
     if (durationMs > 0) {
-      let currentPosition = playbackOffset;
-
-      if (isPlaying) {
-        currentPosition += (Date.now() - playbackStartTime);
-      }
-      currentPosition = Math.min(Math.max(currentPosition, 0), durationMs);
+      const currentPosition = seekDrag
+        ? Math.min(seekDrag.positionMs, durationMs)
+        : currentPositionMs();
 
       const percent = currentPosition / durationMs;
       const maxWidth = track.clientWidth - thumb.clientWidth;

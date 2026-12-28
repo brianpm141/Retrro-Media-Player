@@ -421,6 +421,18 @@ impl WindowsAdapter {
         Ok(())
     }
 
+    /// Alterna entre reproducir y pausar según el estado real del reproductor.
+    pub fn toggle_play_pause(&self) -> Result<(), String> {
+        let manager = Self::get_manager().map_err(|e| format!("Manager error: {:?}", e))?;
+        if let Some(session) = session_for(&manager, selected_player().as_deref()) {
+            let _ = session
+                .TryTogglePlayPauseAsync()
+                .map_err(|e| format!("TryTogglePlayPauseAsync error: {:?}", e))?
+                .get();
+        }
+        Ok(())
+    }
+
     /// Stop: pausa, espera el resultado y mueve la posición al inicio. Si la app
     /// no permite buscar posición, queda en pausa: no es un error. No se usa
     /// TryStopAsync porque su soporte depende de cada reproductor.
