@@ -309,6 +309,10 @@ html, body {
   transition: left 0.15s linear;
 }
 
+/* Al arrastrar, la barra sigue al puntero sin retraso */
+.seek-track.is-dragging .seek-fill,
+.seek-track.is-dragging .seek-thumb { transition: none; }
+
 
 /* 2. Controls Row */
 .controls-row {
